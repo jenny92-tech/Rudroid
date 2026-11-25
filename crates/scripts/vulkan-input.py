@@ -262,7 +262,7 @@ def prepare(cache, offline=False):
 def package(runtime, max_glibc):
     no_link_ancestors(runtime)
     library = runtime / "libVkLayer_window_system_integration.so"
-    layer_json = runtime / "VkLayer_RUDROID_wayland.json"
+    layer_json = runtime / "VkLayer_window_system_integration.json"
     no_link_ancestors(library)
     no_link_ancestors(layer_json)
     if not library.is_file() or not layer_json.is_file():

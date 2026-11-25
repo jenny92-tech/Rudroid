@@ -11,7 +11,7 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         for symbol in ["rudroid_release_build_marker", "rudroid_debug_build_marker"] {
-            println!("cargo:rustc-link-arg-bin=rudroid-unity-loader=-Wl,--export-dynamic-symbol={symbol}");
+            println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol={symbol}");
         }
     }
     println!("cargo:rerun-if-env-changed=RUDROID_KIT_FEATURES");

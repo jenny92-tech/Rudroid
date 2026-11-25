@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <errno.h>
-#include <drm/drm_fourcc.h>
+#include <drm_fourcc.h>
 #include "wsialloc.h"
 #ifdef __cplusplus
 #define RUDROID_STATIC_ASSERT static_assert
