@@ -22,6 +22,7 @@ Rudroid 的可执行入口分三类，**先查本表再动手**；禁止为同�
 
 | 入口 | 用途 | 不要做的事 |
 |---|---|---|
+| [Je-Wine builders](../crates/project/jewine/README.md) | 私有启动环境、公共组件与离线包；与 NX 打包共用 `crates/scripts/wsi_bundle.py` 的库/清单检查 | 输入只用显式路径 |
 | [`build.sh`](../crates/project/nxloader/dm/linux/build.sh)、[`soulknight_ns/build.py`](../crates/project/nxloader/dm/linux/soulknight_ns/build.py)、[`package_runtime.py`](../crates/project/nxloader/dm/linux/package_runtime.py) | NS 两标题的独立 Make 构建与 D2R 运行时打包，离线准备与验收见 [nxloader](../crates/project/nxloader/README.zh-CN.md) | 复用既有 bogo-builder 镜像 |
 | `bash crates/scripts/docker-rust.sh {build\|test\|check} …` | 唯一 Docker 内 Rust 构建/检查/测试 | 不用本机随意 cargo、不另建镜像/容器/volume、不全局 prune |
 | `crates/scripts/rudroid-rust-gles.Dockerfile` | 固定镜像配方（维护者授权后偶发重建） | 不改配方冒充日常入口 |

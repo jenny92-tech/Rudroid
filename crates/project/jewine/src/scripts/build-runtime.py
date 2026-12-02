@@ -18,6 +18,8 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT.parents[2] / "scripts"))
+from wsi_bundle import wsi_files
 from wine_catalog import digest
 from wine_package import PACKAGE_MANIFEST, runtime_package_manifest
 
@@ -118,7 +120,8 @@ def build(inputs, output, catalog, base_url=""):
     output.mkdir(parents=True, exist_ok=True)
     if base_url and not base_url.startswith("https://"):
         raise ValueError("发布根地址必须为 HTTPS")
-    provenance = json.loads((ROOT.parent / "runtime-sources.json").read_text())["components"]
+    sources = json.loads((ROOT.parent / "runtime-sources.json").read_text())
+    provenance = sources["components"]
     by_name = {item["name"]: item for item in provenance}
     for item in provenance:
         for field, checksum in [("source", "source_sha256"), ("patch_file", "patch_sha256"), ("startup_patch", "startup_patch_sha256")]:
@@ -131,7 +134,10 @@ def build(inputs, output, catalog, base_url=""):
     for key, name in [("wine-source", "wine"), ("x86-source", "box64-x86-libs"), ("xkb-source", "libxkbregistry0"), ("sarek-source", "dxvk-sarek")]:
         if digest(inputs[key]) != by_name[name]["sha256"]:
             raise ValueError("上游包校验失败：" + key)
-    if digest(Path(inputs["wsi"]) / "libVkLayer_window_system_integration.so") != by_name["vulkan-wsi-layer"]["baseline_binary_sha256"]:
+    manifest, library = wsi_files(inputs["wsi"])
+    if digest(manifest) != sources["wsi_manifest_sha256"]:
+        raise ValueError("WSI 清单与固定的 Wine 构建输入不一致")
+    if digest(library) != by_name["vulkan-wsi-layer"]["baseline_binary_sha256"]:
         raise ValueError("WSI 构建输入校验失败")
     driver = by_name["wine"]["handheld_driver"]
     if digest(inputs["wine-wayland"]) != driver["sha256"]:
@@ -172,8 +178,8 @@ def build(inputs, output, catalog, base_url=""):
         raise ValueError("Debian 归档缺少数据")
     inputs["xkbregistry"] = str(native / "usr/lib/aarch64-linux-gnu")
     inputs["xkb-license"] = str(native / "usr/share/doc/libxkbregistry0/copyright")
-    inputs["wsi-library"] = str(Path(inputs["wsi"]) / "libVkLayer_window_system_integration.so")
-    inputs["wsi-manifest"] = str(Path(inputs["wsi"]) / "VkLayer_window_system_integration.json")
+    inputs["wsi-library"] = str(library)
+    inputs["wsi-manifest"] = str(manifest)
     result = {}
     for name, (kind, provides, mapping) in SPECS.items():
         source_names = {"box64": ["box64"], "wine": ["wine"], "x86-libs": ["box64-x86-libs"],

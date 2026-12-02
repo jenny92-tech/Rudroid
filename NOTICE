@@ -59,3 +59,5 @@ Commit 244b364746e86b519c5f3225797dbe9c848091d4 was published with GPL notices
 for the first-party runtime and tools. This prospective license change does not
 revoke GPL permissions already granted for those earlier copies. Third-party
 copyrights and licenses are preserved; this is not a GPL-plus-noncommercial grant.
+
+Je-Wine under crates/project/jewine/ retains its Launcher Pack CC BY-NC-SA 4.0 license and upstream component terms. The shared crates/scripts/wsi_bundle.py check derived from nxloader is MIT; see crates/project/nxloader/LICENSE.

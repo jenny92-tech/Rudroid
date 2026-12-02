@@ -7,12 +7,15 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import struct
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 LINUX = ROOT / 'dm/linux'
-WSI_FILES = ('VkLayer_window_system_integration.json', 'libVkLayer_window_system_integration.so',
+sys.path.insert(0, str(ROOT.parents[1] / 'scripts'))
+from wsi_bundle import MANIFEST, LIBRARY, wsi_files
+
+WSI_FILES = (MANIFEST, LIBRARY,
     'LICENSE-Apache-2.0.txt', 'LICENSE-MIT.txt', 'LICENSE-Rudroid.txt', 'LICENSE-Vulkan-Headers.md',
     'LICENSE-WSI.txt', 'LICENSE-Wayland-Protocols.txt', 'NOTICE-Rudroid.txt',
     'THIRD-PARTY-NOTICES-Rudroid.txt', 'sources.json')
@@ -36,17 +39,12 @@ def runtime_files(build, wsi=None):
     result['licenses/NVN-interface-MIT.txt'] = LINUX / 'licenses/NVN-interface-MIT.txt'
     result['licenses/deko3d-zlib.txt'] = LINUX / 'licenses/deko3d-zlib.txt'
     if wsi:
-        manifest = json.loads((wsi / WSI_FILES[0]).read_text())
-        if manifest['layer']['library_path'] != './libVkLayer_window_system_integration.so':
-            raise ValueError('WSI manifest must use the bundled relative library')
+        wsi_files(wsi)
         for name in WSI_FILES:
             path = wsi / name
             if not path.is_file() or path.is_symlink():
                 raise ValueError('missing WSI library/provenance/notice: ' + name)
             result['runtime/wayland-wsi/' + name] = path
-        header = (wsi / WSI_FILES[1]).read_bytes()[:20]
-        if header[:6] != b'\x7fELF\x02\x01' or len(header) < 20 or struct.unpack_from('<H', header, 18)[0] != 183:
-            raise ValueError('requires an ARM64 Linux WSI library')
     return result
 
 

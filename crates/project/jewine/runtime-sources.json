@@ -2,6 +2,7 @@
   "profile": "loongos-rk3566-arm64",
   "supply": "sha256-component-catalog",
   "automatic_download": true,
+  "wsi_manifest_sha256": "78fa4ab2944f567d9266bcf7e8dc6306b7ce25c99f064718e7f97639ed317f9f",
   "components": [
     {
       "name": "box64",

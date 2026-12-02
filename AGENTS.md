@@ -80,6 +80,7 @@ Bogodroid only stores knowledge and project routing.
 
 | Path | Responsibility |
 |------|----------------|
+| [crates/project/jewine/](crates/project/jewine/AGENTS.md) | Windows compatibility runtime and component builders |
 | [crates/project/nxloader/](crates/project/nxloader/AGENTS.md) | NS runtime and offline preparation |
 | `crates/` | Capabilities, loader, tests, native boundaries and build/deploy scripts |
 | `tools/` | One-shot offline resource preparation and developer audits |
