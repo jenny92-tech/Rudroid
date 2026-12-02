@@ -1,10 +1,10 @@
-# nxloader
+# nx_loader
 
 ARM64 Linux compatibility runtime and offline preparation tools for explicitly supported Nintendo Switch titles, based on D2R Mobile. It adapts the original program's OS services and NVN graphics calls. Current title adapters cover D2R and Soul Knight NS 1.2.0; it is not a general Switch emulator.
 
 中文说明：[README.zh-CN.md](README.zh-CN.md).
 
-Run the commands below from `crates/project/nxloader/` (`cd crates/project/nxloader` from the Rudroid root).
+Run the commands below from `crates/project/nx_loader/` (`cd crates/project/nx_loader` from the Rudroid root).
 
 ## Current scope
 

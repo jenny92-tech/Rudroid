@@ -34,8 +34,8 @@ remain references, not assertions that Rudroid owns an upstream implementation.
 This notice does not claim rights over Bogodroid's C++ code or other contributors'
 work, or grant permission to relicense such material.
 
-crates/project/nxloader/ is the independent MIT-licensed NX Linux source project. See
-crates/project/nxloader/LICENSE, crates/project/nxloader/SOURCE-ORIGINS.md and the retained component notices.
+crates/project/nx_loader/ is the independent MIT-licensed NX Linux source project. See
+crates/project/nx_loader/LICENSE, crates/project/nx_loader/SOURCE-ORIGINS.md and the retained component notices.
 Rudroid's noncommercial terms do not apply to this imported project.
 
 Third-party exceptions
@@ -60,4 +60,4 @@ for the first-party runtime and tools. This prospective license change does not
 revoke GPL permissions already granted for those earlier copies. Third-party
 copyrights and licenses are preserved; this is not a GPL-plus-noncommercial grant.
 
-Je-Wine under crates/project/jewine/ retains its Launcher Pack CC BY-NC-SA 4.0 license and upstream component terms. The shared crates/scripts/wsi_bundle.py check derived from nxloader is MIT; see crates/project/nxloader/LICENSE.
+Je-Wine under crates/project/jewine/ retains its Launcher Pack CC BY-NC-SA 4.0 license and upstream component terms. The shared crates/scripts/wsi_bundle.py check derived from nx_loader is MIT; see crates/project/nx_loader/LICENSE.

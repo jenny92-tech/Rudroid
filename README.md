@@ -8,7 +8,7 @@ with the [ARM64 Mono runtime](crates/docs/UNITY-MONO.md) enabled.
 
 The [Je-Wine project](crates/project/jewine/README.md) supplies Launcher Pack’s Windows compatibility runtime.
 
-The independent [nxloader project](crates/project/nxloader/README.md) hosts the ARM64 Linux NS runtime and offline preparation for D2R and Soul Knight NS. It uses Make and its [own license](crates/project/nxloader/LICENSE).
+The independent [nx_loader project](crates/project/nx_loader/README.md) hosts the ARM64 Linux NS runtime and offline preparation for D2R and Soul Knight NS. It uses Make and its [own license](crates/project/nx_loader/LICENSE).
 
 The planned Wine subproject is named `jewine`. Its current implementation lives in [Launcher Pack’s Wine port](https://github.com/jenny92-tech/portmaster-launcher-pack/tree/HEAD/ports/wine-loongos).
 

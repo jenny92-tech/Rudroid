@@ -2,7 +2,7 @@
 # OUTPUT:  Validated paths to the relocatable manifest and little-endian ARM64 ELF.
 # POS:    Shared structural check before NX and Je-Wine apply their own provenance rules.
 # SPDX-License-Identifier: MIT
-# Adapted from nxloader/dm/linux/package_runtime.py. See ../project/nxloader/LICENSE.
+# Adapted from nx_loader/dm/linux/package_runtime.py. See ../project/nx_loader/LICENSE.
 import json
 from pathlib import Path
 

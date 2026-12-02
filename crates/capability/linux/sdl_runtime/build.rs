@@ -5,8 +5,8 @@ fn main() {
     if cfg!(feature = "vulkan") && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         rudroid_native_build::build_linux_c(&rudroid_native_build::NativeSources {
             archive: Some("rudroid_sdl_wayland"),
-            sources: &["../../../project/nxloader/dm/linux/sdl_wayland/window.c"],
-            headers: &["../../../project/nxloader/dm/linux/sdl_wayland/window.h"],
+            sources: &["../../../project/nx_loader/dm/linux/sdl_wayland/window.c"],
+            headers: &["../../../project/nx_loader/dm/linux/sdl_wayland/window.h"],
             extra_flags: &[],
             link: &["SDL2"],
         });

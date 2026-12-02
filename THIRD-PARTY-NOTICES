@@ -13,7 +13,7 @@ inputs. Companion launcher licenses belong to that project's distribution.
 The root noncommercial license does not replace these third-party terms.
 
 SDL Wayland native-window query
-Source: crates/project/nxloader/dm/linux/sdl_wayland, extracted from NX Linux window_vulkan.c
+Source: crates/project/nx_loader/dm/linux/sdl_wayland, extracted from NX Linux window_vulkan.c
 
 MIT License
 
