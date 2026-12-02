@@ -12,12 +12,20 @@ class RuntimeIdentityTests(unittest.TestCase):
     def test_compiled_bc_decoder_changes_the_source_identity(self):
         import build_revision
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);header=root/'dm/third_party/bcdec/bcdec.h'
+            root = Path(temporary) / 'crates/project/nx_loader'
+            shared = root.parents[1] / 'capability/linux/sdl_wayland'
+            shared.mkdir(parents=True)
+            for name in ('window.c', 'window.h'):
+                (shared / name).write_text('fixture')
+            header=root/'dm/third_party/bcdec/bcdec.h'
             header.parent.mkdir(parents=True);header.write_text('synthetic decoder one')
             with patch.object(build_revision,'ROOT',root):
                 first=build_revision.source_revision()
+                (shared / 'window.c').write_text('changed implementation')
+                changed = build_revision.source_revision()
+                self.assertNotEqual(first, changed)
                 header.write_text('synthetic decoder two')
-                self.assertNotEqual(first,build_revision.source_revision())
+                self.assertNotEqual(changed,build_revision.source_revision())
     def test_release_source_and_game_are_explicit(self):
         for game in ('90447','94012'):
             self.assertEqual(production_identity(make_runtime_elf(game_build=game))['game_build'],game)

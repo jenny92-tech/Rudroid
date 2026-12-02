@@ -50,11 +50,19 @@ class RuntimeIdentityTests(unittest.TestCase):
 class SourceRevisionTests(unittest.TestCase):
     def test_build_and_gate_sources_count_but_outputs_and_private_tables_do_not(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary)
+            root = Path(temporary) / 'crates/project/nx_loader'
+            shared = root.parents[1] / 'capability/linux/sdl_wayland'
+            shared.mkdir(parents=True)
+            for name in ('window.c', 'window.h'):
+                (shared / name).write_text('fixture')
             for name in ('dm/linux/soulknight_ns','dm/host','dm/gfx','dm/android','dm/third_party/bcdec'):(root/name).mkdir(parents=True)
             (root/'dm/third_party/bcdec/bcdec.h').write_text('original third party')
             with patch.object(revision,'ROOT',root):
                 previous=revision.source_revision()
+                (shared / 'window.h').write_text('changed ABI')
+                current = revision.source_revision()
+                self.assertNotEqual(previous, current)
+                previous = current
                 for name in ('source_revision.py','runtime_identity.py','runtime_build.h','build.py','Makefile','host.c'):
                     (root/'dm/linux/soulknight_ns'/name).write_text(name)
                     current=revision.source_revision();self.assertNotEqual(previous,current);previous=current
