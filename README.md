@@ -6,7 +6,7 @@ For a desktop Mono game, use the [offline tools](tools/README.md#桌面-unity-�
 to check and prepare its files. On the handheld, run `unityloader <config.toml>`
 with the [ARM64 Mono runtime](crates/docs/UNITY-MONO.md) enabled.
 
-The independent [nxloader project](nxloader/README.md) hosts the ARM64 Linux NS runtime and offline preparation for D2R and Soul Knight NS. It uses Make and its [own license](nxloader/LICENSE).
+The independent [nxloader project](crates/project/nxloader/README.md) hosts the ARM64 Linux NS runtime and offline preparation for D2R and Soul Knight NS. It uses Make and its [own license](crates/project/nxloader/LICENSE).
 
 The planned Wine subproject is named `jewine`. Its current implementation lives in [Launcher Pack’s Wine port](https://github.com/jenny92-tech/portmaster-launcher-pack/tree/HEAD/ports/wine-loongos).
 

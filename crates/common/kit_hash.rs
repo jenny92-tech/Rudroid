@@ -115,7 +115,8 @@ fn walk_dir(root: &Path, dir: &Path, walk: &mut WorkspaceWalk) -> std::io::Resul
         let name = name.to_string_lossy();
         if file_type.is_dir() {
             // Never descend into build output or repository internals.
-            if name == "target" || name == ".git" {
+            // The independently built NS project has its own source identity.
+            if name == "target" || name == ".git" || entry.path() == root.join("project/nxloader") {
                 continue;
             }
             walk_dir(root, &dir.join(&*name), walk)?;

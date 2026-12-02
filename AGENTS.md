@@ -5,7 +5,7 @@ on ARM64 Linux. The native loader runs Android IL2CPP titles and prepared Mono t
 
 ## Role
 
-NS runtime and offline preparation belong to [nxloader](nxloader/AGENTS.md), with independent Make builds and MIT/third-party terms.
+NS runtime and offline preparation belong to [nxloader](crates/project/nxloader/AGENTS.md), with independent Make builds and MIT/third-party terms.
 Unity implementation lives in `crates/`; offline resource preparation lives in `tools/`.
 Bogodroid is the knowledge base; historical C++ behavior references live in its
 Git history, not a required sibling source tree.
@@ -80,7 +80,7 @@ Bogodroid only stores knowledge and project routing.
 
 | Path | Responsibility |
 |------|----------------|
-| [nxloader/](nxloader/AGENTS.md) | NS runtime and offline preparation |
+| [crates/project/nxloader/](crates/project/nxloader/AGENTS.md) | NS runtime and offline preparation |
 | `crates/` | Capabilities, loader, tests, native boundaries and build/deploy scripts |
 | `tools/` | One-shot offline resource preparation and developer audits |
 | `configs/`, `work/config.silksong.device.toml` | Config contract and regression samples |

@@ -4,7 +4,7 @@ ARM64 Linux compatibility runtime and offline preparation tools for explicitly s
 
 中文说明：[README.zh-CN.md](README.zh-CN.md).
 
-Run the commands below from `nxloader/` (`cd nxloader` from the Rudroid root).
+Run the commands below from `crates/project/nxloader/` (`cd crates/project/nxloader` from the Rudroid root).
 
 ## Current scope
 

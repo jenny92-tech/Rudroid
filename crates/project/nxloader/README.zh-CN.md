@@ -6,7 +6,7 @@ English: [README.md](README.md)。
 
 元气骑士 NS 1.2.0 的独立标题服务、双后端构建和范围见 [标题说明](dm/linux/soulknight_ns/README.md)。
 
-以下命令从 `nxloader/` 执行。在 Rudroid 根目录先运行 `cd nxloader`。
+以下命令从 `crates/project/nxloader/` 执行。在 Rudroid 根目录先运行 `cd crates/project/nxloader`。
 
 ## 当前范围
 
