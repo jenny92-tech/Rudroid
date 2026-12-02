@@ -94,7 +94,7 @@ and sync that table with this Contents section.
 | Title patches | `capability/unity/gamepatch/` | `silksong_unity6`, `hollow_knight_viewport`, `vampire_survivors`, `terraria_android`, `soul_knight` |
 | Host core | `host/` | `rudroid-host-core`: discovery, Host API, guest bring-up, engine profile runner |
 | Native Activity engine | `capability/engine/native_activity/` | `engine_native_activity`: minimal non-Unity EngineProfile proof |
-| Windows runner | [project/jewine/](project/jewine/AGENTS.md) | Independent Box64/Wine compatibility runtime and pack builders |
+| Windows runner | [project/wine_loader/](project/wine_loader/AGENTS.md) | Independent Box64/Wine compatibility runtime and pack builders |
 | NS loader | [project/nx_loader/](project/nx_loader/AGENTS.md) | Independent MIT/third-party Make project for D2R and Soul Knight NS |
 | Unity loader | `project/unity_loader/` | Thin CLI (`rudroid-unity-loader` / `rudroid-loader`) + re-exports over host-core |
 | Docker entry | `scripts/docker-rust.sh` | The only Docker build/check/test entry |

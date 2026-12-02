@@ -44,7 +44,7 @@ fn real_workspace_walk_sees_every_member_and_the_lockfile() {
         !rels.iter().any(|r| r.contains("target/")),
         "build output must never feed the kit identity"
     );
-    assert!(!rels.iter().any(|r| r.starts_with("project/nx_loader/") || r.starts_with("project/jewine/")));
+    assert!(!rels.iter().any(|r| r.starts_with("project/nx_loader/") || r.starts_with("project/wine_loader/")));
     // The absolute mirror of each rel path is what build.rs emits as the
     // cargo:rerun-if-changed watch target.
     for file in walk.files.iter().take(8) {

@@ -62,4 +62,4 @@ for the first-party runtime and tools. This prospective license change does not
 revoke GPL permissions already granted for those earlier copies. Third-party
 copyrights and licenses are preserved; this is not a GPL-plus-noncommercial grant.
 
-Je-Wine under crates/project/jewine/ retains its Launcher Pack CC BY-NC-SA 4.0 license and upstream component terms. The shared crates/scripts/wsi_bundle.py check derived from nx_loader is MIT; see crates/project/nx_loader/LICENSE.
+Je-Wine under crates/project/wine_loader/ retains its Launcher Pack CC BY-NC-SA 4.0 license and upstream component terms. The shared crates/scripts/wsi_bundle.py check derived from nx_loader is MIT; see crates/project/nx_loader/LICENSE.

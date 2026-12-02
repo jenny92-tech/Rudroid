@@ -3,7 +3,7 @@
 | 内容 | 唯一入口 |
 |---|---|
 | 用途、源码导航 | [README](../README.md)、[AGENTS](../AGENTS.md)、[workspace](../crates/AGENTS.md) |
-| Windows 兼容运行器与组件构建 | [Je-Wine](../crates/project/jewine/README.md) |
+| Windows 兼容运行器与组件构建 | [Je-Wine](../crates/project/wine_loader/README.md) |
 | D2R、元气骑士 NS 运行时与离线准备 | [nx_loader](../crates/project/nx_loader/README.zh-CN.md)、[独立构建](../crates/project/nx_loader/dm/linux/BUILD.md) |
 | 构建、验证、交付 | [BUILD-DOCKER](../BUILD-DOCKER.md) |
 | 工具 / 脚本 / 调试入口登记（禁止平行发明） | [TOOLING](TOOLING.md) |
