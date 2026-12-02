@@ -421,8 +421,36 @@ fn is_weak(info: Option<u8>) -> bool {
     info.map(|info| info >> 4 == 2).unwrap_or(false)
 }
 
-/// STT_TLS = 6 in the low nibble of st_info.
+/// STT_NOTYPE = 0, STT_TLS = 6, STT_GNU_IFUNC = 10 in the low nibble of st_info.
+const STT_NOTYPE: u8 = 0;
 pub(super) const STT_TLS: u8 = 6;
+const STT_GNU_IFUNC: u8 = 10;
+const SHN_LORESERVE: u16 = 0xff00;
+const SHN_ABS: u16 = 0xfff1;
+
+/// Older Android NDK linkers (GNU ld / gold, e.g. Unity 2020.2 `libil2cpp.so`)
+/// emit intra-DSO section/segment boundary markers such as `__stop_il2cpp` and
+/// `end` as `SHN_ABS` (`0xfff1`) + `STT_NOTYPE` whose `st_value` is a
+/// load-relative address inside or at the exclusive end of a `PT_LOAD` segment.
+/// Android Bionic's `soinfo::resolve_symbol_address` rebases those markers by
+/// `load_bias + st_value`. Restrict acceptance to `STT_NOTYPE` values within
+/// `[load.vaddr, load.vaddr + load.memsz]` so arbitrary absolute constants,
+/// `SHN_COMMON`/`SHN_XINDEX`, and `STT_GNU_IFUNC` remain rejected.
+fn is_image_bound_abs_symbol(
+    view: &ElfView,
+    st_shndx: u16,
+    info: Option<u8>,
+    st_value: u64,
+) -> bool {
+    if st_shndx != SHN_ABS || info.map(|value| value & 0xf) != Some(STT_NOTYPE) {
+        return false;
+    }
+    view.loads.iter().any(|load| {
+        load.vaddr
+            .checked_add(load.memsz)
+            .is_some_and(|end| st_value >= load.vaddr && st_value <= end)
+    })
+}
 
 /// `Err` carries the reason string for relocation error enrichment.
 fn resolve_symbol(
@@ -448,7 +476,13 @@ fn resolve_symbol(
              offset, not an address; TLS binding is not supported (ticket 86)"
         ));
     }
-    if st_shndx >= 0xff00 || info.is_some_and(|value| value & 0xf == 10) {
+    if info.is_some_and(|value| value & 0xf == STT_GNU_IFUNC) {
+        return Err(format!("reserved section or indirect function for symbol `{name}`"));
+    }
+    if st_shndx >= SHN_LORESERVE {
+        if is_image_bound_abs_symbol(view, st_shndx, info, st_value) {
+            return Ok(base.wrapping_add(st_value as usize));
+        }
         return Err(format!("reserved section or indirect function for symbol `{name}`"));
     }
     if st_shndx != 0 {

@@ -100,3 +100,48 @@ fn overflowing_address_entry_is_rejected() {
         (u64::MAX - 1, "address entry overflows")
     );
 }
+
+#[test]
+fn shn_abs_notype_segment_boundary_rebases_while_other_special_symbols_fail() {
+    let mut raw = crate::fixture::build_minimal_aarch64_so();
+    let view = ElfView::parse(&raw).unwrap();
+    let sym_offset = view.symtab_entry_offset(1).unwrap();
+    let load_end = view.loads[0].vaddr + view.loads[0].memsz;
+    drop(view);
+
+    let set_sym = |buf: &mut [u8], info: u8, shndx: u16, value: u64| {
+        buf[sym_offset + 4] = info;
+        buf[sym_offset + 6..sym_offset + 8].copy_from_slice(&shndx.to_le_bytes());
+        buf[sym_offset + 8..sym_offset + 16].copy_from_slice(&value.to_le_bytes());
+    };
+
+    // Valid linker-synthesized section/segment boundary marker (e.g. __stop_il2cpp / end).
+    set_sym(&mut raw, 0x10, 0xfff1, load_end); // STB_GLOBAL | STT_NOTYPE, SHN_ABS
+    let view = ElfView::parse(&raw).unwrap();
+    let resolved = resolve_symbol(&view, 0x10000, 1, &|_, _| None).unwrap();
+    assert_eq!(resolved, 0x10000 + load_end as usize);
+    drop(view);
+
+    // Out-of-PT_LOAD SHN_ABS constant stays rejected.
+    set_sym(&mut raw, 0x10, 0xfff1, load_end + 1);
+    let view = ElfView::parse(&raw).unwrap();
+    assert!(resolve_symbol(&view, 0x10000, 1, &|_, _| None).is_err());
+    drop(view);
+
+    // Typed SHN_ABS (STT_FUNC) stays rejected.
+    set_sym(&mut raw, 0x12, 0xfff1, 0x100);
+    let view = ElfView::parse(&raw).unwrap();
+    assert!(resolve_symbol(&view, 0x10000, 1, &|_, _| None).is_err());
+    drop(view);
+
+    // SHN_COMMON (0xfff2) stays rejected.
+    set_sym(&mut raw, 0x10, 0xfff2, 0x100);
+    let view = ElfView::parse(&raw).unwrap();
+    assert!(resolve_symbol(&view, 0x10000, 1, &|_, _| None).is_err());
+    drop(view);
+
+    // STT_GNU_IFUNC (10) stays rejected even in a normal section.
+    set_sym(&mut raw, 0x1a, 1, 0x100);
+    let view = ElfView::parse(&raw).unwrap();
+    assert!(resolve_symbol(&view, 0x10000, 1, &|_, _| None).is_err());
+}
