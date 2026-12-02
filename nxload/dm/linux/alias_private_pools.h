@@ -107,16 +107,17 @@ static inline int dm_linux_alias_pools_map(DmLinuxAliasPools *p,DmLinuxAliasBack
     size_t count=dm_linux_alias_pools_gaps(p,(uintptr_t)address,(uintptr_t)address+size),total=0;
     for(size_t i=0;i<count;i++)total+=p->gaps[i].end-p->gaps[i].begin;
     if(total&&dm_linux_alias_backing_admit(store,total))return -1;
-    /* Finish disk admission before replacing any VMA. */
-    for(size_t i=0;i<count;i++)if(fallocate(store->fd,FALLOC_FL_KEEP_SIZE,
-        (off_t)(p->gaps[i].begin-(uintptr_t)store->base),(off_t)(p->gaps[i].end-p->gaps[i].begin)))return -1;
+    /* Admit the total once before publishing any gap. Each common mapper then
+     * reserves its own blocks; preallocating here would charge them twice at
+     * the filesystem reserve boundary. */
     for(size_t i=0;i<count;i++) {
         DmLinuxAliasInterval v=p->gaps[i];
-        if(mmap((void *)v.begin,v.end-v.begin,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_FIXED,
-                store->fd,(off_t)(v.begin-(uintptr_t)store->base))==MAP_FAILED) {
+        /* The common mapper zeroes retained dead blocks before publishing
+         * a re-commit. A plain mmap here resurrected bytes in defer+pool mode. */
+        if(dm_linux_alias_backing_map(store,(void *)v.begin,v.end-v.begin)) {
             /* A split fixed-map failure may have changed earlier VMAs. Do not
              * tell the guest this was an untouched, retryable allocation. */
-            errno=EIO;return -1;
+            if(i)errno=EIO;return -1;
         }
     }
     /* A successful physical re-commit also restores writable permissions on

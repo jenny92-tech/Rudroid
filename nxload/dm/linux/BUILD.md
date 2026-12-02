@@ -34,6 +34,19 @@ python3 -m venv .scratch/checks/python
 
 Optional ARM64 instruction-emulation cases skip when Unicorn is unavailable. They use synthetic instructions and do not require game files.
 
+The native CPU fixtures `anonymous-physical-memory-probe`, `file-backed-physical-memory-probe`
+and `linux-heap-reclaim-probe` exercise production memory SVCs with synthetic pages.
+They check query boundaries, permissions, overlapping requests, rollback and actual
+residency/zero-fill. The file-backed fixture also accepts `--defer`, `--pools` and
+`--reserve-edge`; use a temporary Linux filesystem supporting hole punching and
+at least the runtime's existing 128 MiB reserve (`DM_TEST_BACKING_ROOT` selects it).
+Heap reclamation is limited to private anonymous tails; shared/DMA-backed tails
+are rejected without discarding their storage. These fixtures need no GPU or game.
+The anonymous fixture also covers SDK thread stacks allocated by the host outside
+the guest reservation: complete private anonymous RW spans are valid sources,
+while read-only, borrowed and retired guest stack spans remain invalid. This
+distinction is required by the existing `hle_guestthread.c` allocation path.
+
 ```sh
 python3 dm/linux/package_runtime.py --build-dir /path/to/build --out /path/to/new-runtime.zip --with-preparer
 ```

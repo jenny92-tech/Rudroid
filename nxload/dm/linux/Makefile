@@ -78,8 +78,23 @@ $(OUT)/exit-menu-probe: tests/exit_menu.c exit_menu.c exit_menu.h exit_menu_glyp
 $(OUT)/menu-save-exit-probe: tests/menu_exit_save.c ../host/hle_fs.c ../host/hle.h ../host/dm.h ../android/services_fs.c ../android/services_fs.h ../android/romfs_image.c ../android/romfs_image.h | $(OUT)
 	$(CC) $(CFLAGS) -DDM_LINUX_HOST -DDM_LINUX_GFX -Wno-format -Wno-unused-function -Wno-format-truncation -pthread -o "$@" tests/menu_exit_save.c ../host/hle_fs.c ../android/services_fs.c ../android/romfs_image.c -Wl,--wrap=dm_android_fs_commit_snapshot
 
+$(OUT)/fs-rename-boundaries-probe: tests/fs_rename_boundaries.c ../host/hle_fs.c ../host/hle.h ../host/dm.h ../host/front.h thread_slots.h ../android/services_fs.c ../android/services_fs.h ../android/romfs_image.c ../android/romfs_image.h | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -DDM_LINUX_HOST -Wno-format -Wno-unused-function -Wno-format-truncation -Wno-misleading-indentation -pthread -o "$@" "$<" ../android/services_fs.c ../android/romfs_image.c
+
+$(OUT)/anonymous-physical-memory-probe: tests/anonymous_physical_memory.c ../host/hle_svc.c ../host/hle.h ../host/dm.h ../host/map_ledger.h thread_slots.h ../android/memory_permission.h | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -DDM_LINUX_HOST -Wno-format -Wno-unused-function -Wno-misleading-indentation -pthread -o "$@" "$<" -Wl,--wrap=madvise -Wl,--wrap=mprotect
+
+$(OUT)/file-backed-physical-memory-probe: tests/anonymous_physical_memory.c ../host/hle_svc.c ../host/hle.h ../host/dm.h ../host/map_ledger.h alias_backing.h alias_private_pools.h thread_slots.h ../android/memory_permission.h | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -DDM_LINUX_HOST -DDM_LINUX_SOULKNIGHT -DDM_TEST_FILE_BACKING -Wno-format -Wno-unused-function -Wno-misleading-indentation -pthread -o "$@" "$<" -Wl,--wrap=madvise -Wl,--wrap=mprotect -Wl,--wrap=fallocate -Wl,--wrap=fstatvfs
+
+$(OUT)/linux-heap-reclaim-probe: tests/linux_heap_reclaim.c ../host/hle_svc.c ../host/hle.h ../host/dm.h ../host/map_ledger.h thread_slots.h ../android/memory_permission.h | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -DDM_LINUX_HOST -Wno-format -Wno-unused-function -Wno-misleading-indentation -pthread -o "$@" "$<" -Wl,--wrap=madvise -Wl,--wrap=mprotect
+
+$(OUT)/thread-handle-queries-probe: tests/thread_handle_queries.c ../host/hle_thread.c ../host/dm.h thread_slots.h thread_pause_linux.inc | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -DDM_LINUX_HOST -Wno-format -Wno-unused-function -Wno-misleading-indentation -pthread -o "$@" "$<"
+
 HOST_SRC = host_probe.c aoc.c os_services.c thread_slots.c runtime_support.c platform.c ../host/loader.c ../host/hle.c ../host/thread.c ../host/entry.S ../host/hle_thread.c ../host/hle_svc.c ../host/hle_os.c ../host/hle_sdkinit.c ../host/hle_account.c ../host/hle_friends.c ../host/hle_codec.c ../host/hle_guestthread.c ../host/hle_time.c ../host/hle_net.c ../host/hle_fs.c ../host/hle_hid.c ../host/hle_touch.c ../android/input_backend.c ../android/services_fs.c ../android/romfs_image.c ../gfx/hle_nv.c
-HOST_HEADERS = alias_backing.h alias_private_pools.h module_mapping.h thread_pause_linux.inc
+HOST_HEADERS = alias_backing.h alias_private_pools.h module_mapping.h thread_pause_linux.inc ../host/map_ledger.h
 $(OUT)/d2r-linux-host-probe: $(HOST_SRC) $(HOST_HEADERS) thread_slots.h ../host/dm.h ../host/hle.h Makefile | $(OUT)
 	$(CC) $(GAME_CPPFLAGS) -O2 -g -std=gnu11 -Wall -Wextra -Werror -Wno-format -Wno-unused-function -D_GNU_SOURCE -DDM_LINUX_HOST -DTARGET_OS_IPHONE=0 -ffixed-x18 -fno-omit-frame-pointer -o "$@" $(HOST_SRC) -pthread -ldl -lm
 
@@ -107,7 +122,7 @@ $(OUT)/d2r-linux: RUNTIME_KIND = video
 $(OUT)/d2r-linux-novideo: RUNTIME_KIND = novideo
 $(OUT)/d2r-linux-novideo: MOVIE_SRC = ../host/hle_movie.c
 $(OUT)/d2r-linux-novideo: ../host/hle_movie.c
-$(OUT)/d2r-linux $(OUT)/d2r-linux-novideo: $(HOST_SRC) $(GFX_SRC) $(GFX_HEADERS) thread_slots.h window_vulkan.h Makefile | $(OUT)
+$(OUT)/d2r-linux $(OUT)/d2r-linux-novideo: $(HOST_SRC) $(HOST_HEADERS) $(GFX_SRC) $(GFX_HEADERS) thread_slots.h window_vulkan.h Makefile | $(OUT)
 	$(CC) $(CPPFLAGS) $(GAME_CPPFLAGS) $(RUNTIME_OPTFLAGS) -DNDEBUG -DDM_LINUX_PRODUCTION_BUILD -DDM_LINUX_SOURCE_REVISION=\"$(RUNTIME_SOURCE_REVISION)\" -DDM_LINUX_RUNTIME_KIND=\"$(RUNTIME_KIND)\" -Wl,--strip-all -std=gnu11 -Wall -Wextra -Werror -Wno-format -Wno-unused-function -Wno-misleading-indentation -D_GNU_SOURCE -DDM_LINUX_HOST -DDM_LINUX_GFX -DTARGET_OS_IPHONE=0 -ffixed-x18 -fno-omit-frame-pointer -I../host -I../android -I../gfx/nvn -I../gfx/nvn/include -o "$@" $(HOST_SRC) $(GFX_SRC) $(MOVIE_SRC) $(SDL2_LIBS) $(ZLIB_LIBS) -pthread -ldl -lm
 
 # Explicit experimental binary. The production Vulkan targets above are unchanged.

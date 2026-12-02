@@ -652,7 +652,7 @@ static void state_dump_monsters(uint64_t G, char *out, size_t cap, size_t *used)
 static int tk_rd(uint64_t a, void *buf, size_t n) {           // = swtick Reader.rd：地址 0 不计数、直接无；读失败无 | = swtick Reader.rd: address 0 is not counted and is None directly; a failed read is None
     if (!a) return 0;
     g_tkreads++; vm_size_t got = 0;
-    { int dm_guest_heap_readable(uint64_t, size_t); if (dm_guest_heap_readable(a, n)) { memcpy(buf, (const void *)(uintptr_t)a, n); return 1; } }   // 客体堆内：直接读（原先每个字段一次内核调用，主线程每拍几十次） | Inside the guest heap: read directly (it used to be one kernel call per field, dozens of times per tick on the main thread)
+    { int dm_guest_heap_copy(uint64_t, void *, size_t); if (dm_guest_heap_copy(a, buf, n)) return 1; }   // 客体堆内：直接读（原先每个字段一次内核调用，主线程每拍几十次） | Inside the guest heap: read directly (it used to be one kernel call per field, dozens of times per tick on the main thread)
     return !vm_read_overwrite(mach_task_self(), a, n, (vm_address_t)buf, &got) && got == n;
 }
 typedef struct { uint32_t type, cls, id, mode, act, seed, rlo, rhi, x, y, xf, yf, it[5], has_it, nst; uint32_t st[96][2]; unsigned ord; } tk_unit;

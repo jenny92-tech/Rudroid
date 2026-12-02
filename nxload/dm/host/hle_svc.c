@@ -4,10 +4,10 @@
 // Register convention: inputs w1.. / outputs w0=Result, x1=value (GetInfo / SetHeapSize), consistent with the public Horizon ABI.
 #include "dm.h"
 #include "hle.h"
+#include "map_ledger.h"
 #include <stdatomic.h>
 #include <sys/mman.h>
 #include <errno.h>
-#include <unistd.h>
 #include <unistd.h>
 #include <sched.h>
 #include <time.h>
@@ -20,9 +20,64 @@ static pthread_mutex_t g_alias_pools_lock=PTHREAD_MUTEX_INITIALIZER;
 #endif
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
 #include "../android/memory_permission.h"
-static struct {uint64_t base,size;uint32_t perm,state,attribute;} g_permission[256];
+typedef struct {uint64_t base,size;uint32_t perm,state,attribute;} DmPermission;
+static DmPermission g_permission[256];
 static unsigned g_npermission;
 static pthread_rwlock_t g_permission_lock=PTHREAD_RWLOCK_INITIALIZER;
+#endif
+static pthread_mutex_t g_map_lock=PTHREAD_MUTEX_INITIALIZER;
+#ifdef DM_LINUX_HOST
+/* Also serialize the opt-in NVN heap-backing migration with memory SVCs. */
+void dm_linux_guest_mapping_lock(void){pthread_mutex_lock(&g_map_lock);}
+void dm_linux_guest_mapping_unlock(void){pthread_mutex_unlock(&g_map_lock);}
+
+static int private_anonymous_pages(uint64_t base,uint64_t size,int require_writable) {
+    FILE *maps=fopen("/proc/self/maps","r");if(!maps)return 0;
+    uint64_t cursor=base,end=base+size;char line[512];
+    while(cursor<end && fgets(line,sizeof line,maps)) {
+        unsigned long long lo,hi,offset,inode;unsigned major,minor;char perm[5];
+        if(sscanf(line,"%llx-%llx %4s %llx %x:%x %llu",&lo,&hi,perm,&offset,&major,&minor,&inode)!=7)continue;
+        if(hi<=cursor)continue;
+        if(lo>cursor || perm[3]!='p' || major || minor || inode ||
+           (require_writable && (perm[0]!='r' || perm[1]!='w')))break;
+        cursor=hi<end?hi:end;
+    }
+    fclose(maps);return cursor==end;
+}
+static size_t dm_host_page_size(void) {
+    long page = sysconf(_SC_PAGESIZE);
+    return page > 0 ? (size_t)page : 0;
+}
+/* Preflight before host decommit; a middle removal needs one extra slot. The
+ * caller holds the permission write lock through host operation and commit. */
+static int permission_remove_range(uint64_t begin, uint64_t end, int apply, unsigned reserve) {
+    unsigned needed=g_npermission;
+    for(unsigned i=0;i<g_npermission;i++) {
+        DmPermission p=g_permission[i];uint64_t hi=p.base+p.size;
+        if(p.base>=end || hi<=begin)continue;
+        if(begin<=p.base && end>=hi)needed--;
+        else if(begin>p.base && end<hi)needed++;
+    }
+    if(needed+reserve>256)return 0;
+    if(!apply)return 1;
+    for(unsigned i=0;i<g_npermission;) {
+        DmPermission p=g_permission[i];uint64_t hi=p.base+p.size;
+        if(p.base>=end || hi<=begin){i++;continue;}
+        if(begin<=p.base && end>=hi) {
+            memmove(g_permission+i,g_permission+i+1,(--g_npermission-i)*sizeof p);continue;
+        }
+        if(begin<=p.base){g_permission[i].base=end;g_permission[i].size=hi-end;}
+        else {
+            g_permission[i].size=begin-p.base;
+            if(end<hi) {
+                memmove(g_permission+i+2,g_permission+i+1,(g_npermission-i-1)*sizeof p);
+                p.base=end;p.size=hi-end;g_permission[i+1]=p;g_npermission++;i++;
+            }
+        }
+        i++;
+    }
+    return 1;
+}
 #endif
 
 // Private Soul Knight bring-up: NPDM flags 0x17 select 39-bit addressing and
@@ -64,6 +119,16 @@ int dm_guest_heap_readable(uint64_t a, size_t n) {
     if(readable)for(unsigned i=0;i<g_npermission;i++)if(!g_permission[i].perm && a<g_permission[i].base+g_permission[i].size && g_permission[i].base<a+n){readable=0;break;}
     pthread_rwlock_unlock(&g_permission_lock);
 #endif
+    return readable;
+}
+/* A predicate alone does not pin pages: a concurrent memory SVC can revoke
+ * them before its caller copies. Keep diagnostics' fast copy inside the same
+ * mapping lock as heap shrink and permission changes. */
+int dm_guest_heap_copy(uint64_t address,void *output,size_t size) {
+    pthread_mutex_lock(&g_map_lock);
+    int readable=dm_guest_heap_readable(address,size);
+    if(readable)memcpy(output,(const void *)(uintptr_t)address,size);
+    pthread_mutex_unlock(&g_map_lock);
     return readable;
 }
 static uint8_t *g_alias; static size_t g_alias_cap;
@@ -158,10 +223,12 @@ static void mem_init(void) {
  * lock serializes physical commits/decommits and their private byte ledger. */
 void dm_linux_alias_ram_pool(const void *memory,uint64_t size,uint32_t flags) {
     if(!g_alias_pools.budget||g_alias_backing.fd<0)return;
+    pthread_mutex_lock(&g_map_lock);
     pthread_mutex_lock(&g_alias_pools_lock);
     DmLinuxAliasPoolResult result;
     int rc=dm_linux_alias_pools_promote(&g_alias_pools,&g_alias_backing,memory,(size_t)size,flags,&result);
     int error=errno;pthread_mutex_unlock(&g_alias_pools_lock);
+    pthread_mutex_unlock(&g_map_lock);
     if(rc<0)die("alias private pool mapping restore failed errno=%d",error);
     LOG("LINUX_ALIAS_RAM_POOL begin=%p end=%p requested=%zu charged=%zu private_bytes=%zu converted=%d skip=%s",
         memory,(const uint8_t *)memory+size,result.requested,result.charged,result.private_bytes,result.converted,result.skip);
@@ -240,20 +307,94 @@ static uint8_t g_seen[256];
 // 已映射区间登记（MapMemory 栈、MapPhysicalMemory alias 页），QueryMemory 据此回报；SDK 靠它找空位
 // Registry of mapped ranges (MapMemory stacks, MapPhysicalMemory alias pages), QueryMemory reports from it; the SDK relies on it to find free space
 #define MAX_MAP 4096
-static struct { uint64_t base, size, src; uint32_t state; } g_map[MAX_MAP];
+static DmMapEntry g_map[MAX_MAP];
 static int g_nmap;
-static pthread_mutex_t g_map_lock = PTHREAD_MUTEX_INITIALIZER;
-static int map_find(uint64_t a, uint64_t n) {       // 返回 1 基下标，0 = 无重叠 | returns a 1-based index, 0 = no overlap
-    for (int i = 0; i < g_nmap; i++) if (a < g_map[i].base + g_map[i].size && g_map[i].base < a + n) return i + 1;
+
+#ifdef DM_LINUX_HOST
+/* The NVN migration caller holds the mapping lock across this validation,
+ * copying and replacement, so a memory SVC cannot revoke its source. */
+int dm_linux_guest_heap_migration_ready(uint64_t address,uint64_t size) {
+    int ready=dm_map_contains((uint64_t)(uintptr_t)g_heap,g_heap_cur,address,size);
+    pthread_rwlock_rdlock(&g_permission_lock);
+    for(unsigned i=0;i<g_npermission;i++)
+        if(dm_map_overlaps(address,size,g_permission[i].base,g_permission[i].size) &&
+           (g_permission[i].perm!=3 || g_permission[i].attribute))ready=0;
+    pthread_rwlock_unlock(&g_permission_lock);
+    for(int i=0;i<g_nmap;i++)
+        if(g_map[i].kind==DM_MAP_KIND_STACK && dm_map_overlaps(address,size,g_map[i].src,g_map[i].size))ready=0;
+    return ready;
+}
+
+/* Caller holds g_map_lock. File-backed/private pools keep their existing storage
+ * policy; both storage paths now share the same guest-visible ledger. */
+static int physical_host_change(uint64_t base, size_t size, int commit) {
+    void *address = (void *)(uintptr_t)base;
+#ifdef DM_LINUX_SOULKNIGHT
+    if (g_alias_backing.fd >= 0) {
+        int rc;
+        pthread_mutex_lock(&g_alias_pools_lock);
+        if (g_alias_pools.budget)
+            rc = commit ? dm_linux_alias_pools_map(&g_alias_pools, &g_alias_backing, address, size)
+                        : dm_linux_alias_pools_unmap(&g_alias_pools, &g_alias_backing, address, size);
+        else
+            rc = commit ? dm_linux_alias_backing_map(&g_alias_backing, address, size)
+                        : dm_linux_alias_backing_unmap(&g_alias_backing, address, size);
+        int error = errno;
+        pthread_mutex_unlock(&g_alias_pools_lock);
+        errno = error;
+        /* A failed split/punch may already have changed storage. Continuing
+         * with an unchanged guest ledger would be unsafe. */
+        if (rc && (!commit || error == EIO)) die("Physical backing operation errno=%d", error);
+        return rc;
+    }
+#endif
+    if (commit) return mprotect(address, size, PROT_READ | PROT_WRITE);
+    int rc = mprotect(address, size, PROT_NONE);
+    if (!rc) rc = madvise(address, size, MADV_DONTNEED);
+    if (rc) {
+        int error = errno;
+        /* Free holes stay inaccessible. Only restore pages owned before this
+         * request; restoring the entire range would expose those holes. */
+        for (int i = 0; i < g_nmap; i++) {
+            uint64_t lo = g_map[i].base > base ? g_map[i].base : base;
+            uint64_t end = g_map[i].base + g_map[i].size;
+            uint64_t hi = end < base + size ? end : base + size;
+            if (lo < hi && mprotect((void *)(uintptr_t)lo, hi - lo, PROT_READ | PROT_WRITE))
+                die("Physical decommit rollback errno=%d", errno);
+        }
+        for (unsigned i=0;i<g_npermission;i++) {
+            DmPermission p=g_permission[i];
+            uint64_t lo=p.base>base?p.base:base, end=p.base+p.size;
+            uint64_t hi=end<base+size?end:base+size;
+            int protection=p.perm==3?PROT_READ|PROT_WRITE:p.perm==1?PROT_READ:PROT_NONE;
+            if(lo<hi && mprotect((void *)(uintptr_t)lo,hi-lo,protection))
+                die("Physical permission rollback errno=%d",errno);
+        }
+        errno = error;
+    }
+    return rc;
+}
+
+static int physical_host_commit_gaps(uint64_t base, uint64_t size) {
+    uint64_t cursor = base, end = base + size, gap, length;
+    while (dm_map_next_gap(g_map, g_nmap, cursor, end, &gap, &length)) {
+        if (physical_host_change(gap, (size_t)length, 1)) {
+            int error = errno;
+            /* Roll back only newly exposed gaps, including the failed call's
+             * range in case mprotect changed a prefix before failing. */
+            uint64_t undo = base, undo_gap, undo_length;
+            while (dm_map_next_gap(g_map, g_nmap, undo, gap + length, &undo_gap, &undo_length)) {
+                if (physical_host_change(undo_gap, (size_t)undo_length, 0))
+                    die("Physical commit rollback errno=%d", errno);
+                undo = undo_gap + undo_length;
+            }
+            errno = error; return -1;
+        }
+        cursor = gap + length;
+    }
     return 0;
 }
-static void map_add(uint64_t b, uint64_t n, uint64_t src, uint32_t st) {
-    pthread_mutex_lock(&g_map_lock);
-    if (g_nmap >= MAX_MAP) die("映射表满");
-    g_map[g_nmap++] = (typeof(g_map[0])){b, n, src, st};
-    pthread_mutex_unlock(&g_map_lock);
-}
-static void map_del(int i) { pthread_mutex_lock(&g_map_lock); g_map[i] = g_map[--g_nmap]; pthread_mutex_unlock(&g_map_lock); }
+#endif
 
 int svc_thread(int num, uint64_t *regs);   // hle_thread.c：线程与同步类 | hle_thread.c: thread and synchronization kind
 
@@ -266,25 +407,87 @@ static uint64_t soul_svc_dispatch_body(int num, uint64_t *regs, uint64_t orig_ad
     case 0x01: {  // SetHeapSize(out_addr*, size)  → x1 = heap base
         size_t size = regs[1];
         if (size > g_heap_cap) { LOG("SetHeapSize OOM: req %#zx > cap %#zx", size, g_heap_cap); regs[0] = 0xD401; return 0; }
-        if (size + image_bytes() > app_pool()) { g_heap_rejects++; regs[0] = 0x10801; return 0; }   // 超出应用内存池：ResultLimitReached。游戏启动时按 2 MB 递减重试直到放得下（main+0x1b66184） | exceeds the application memory pool: ResultLimitReached. At startup the game retries in 2 MB decrements until it fits (main+0x1b66184)
+        size_t image = image_bytes();
+        uint64_t pool = app_pool();
+        if (size > pool || image > pool - size) { g_heap_rejects++; regs[0] = 0x10801; return 0; }   // 超出应用内存池：ResultLimitReached。游戏启动时按 2 MB 递减重试直到放得下（main+0x1b66184） | exceeds the application memory pool: ResultLimitReached. At startup the game retries in 2 MB decrements until it fits (main+0x1b66184)
+#ifdef DM_LINUX_HOST
+        size_t host_page = dm_host_page_size();
+        if (!host_page || (uintptr_t)g_heap % host_page || size % host_page) {
+            LOG("SetHeapSize unaligned: size=%#zx host_page=%#zx heap=%p", size, host_page, g_heap);
+            regs[0] = 0xD401; return 0;
+        }
+#endif
         int rc = 0;
+        pthread_mutex_lock(&g_map_lock);
         size_t previous_heap=g_heap_cur;
+#ifdef DM_LINUX_HOST
+        /* Lock order is map -> permission for all mutating SVCs and queries.
+         * A borrowed stack or a protected tail cannot be returned to the OS. */
+        pthread_rwlock_wrlock(&g_permission_lock);
+        if (size < previous_heap) {
+            uint64_t tail=(uint64_t)(uintptr_t)(g_heap+size), length=previous_heap-size;
+            /* DONTNEED zero-fill applies to private anonymous storage. Shared
+             * DMA/file-backed tails retain independent consumers and bytes. */
+            int borrowed=!private_anonymous_pages(tail,length,0);
+            for (int i=0;i<g_nmap;i++)
+                if (g_map[i].kind==DM_MAP_KIND_STACK && dm_map_overlaps(tail,length,g_map[i].src,g_map[i].size)) borrowed=1;
+            for (unsigned i=0;i<g_npermission;i++)
+                if (dm_map_overlaps(tail,length,g_permission[i].base,g_permission[i].size) &&
+                    (g_permission[i].perm!=3 || g_permission[i].attribute)) borrowed=1;
+            if (borrowed) {
+                pthread_rwlock_unlock(&g_permission_lock);pthread_mutex_unlock(&g_map_lock);
+                regs[0]=(106u<<9)|1u;return 0;
+            }
+        }
+#endif
         if(size!=previous_heap){
             if(size>previous_heap){changing_control_mapping(g_heap+previous_heap,size-previous_heap);rc=mprotect(g_heap+previous_heap,size-previous_heap,PROT_READ|PROT_WRITE);}
-            else{changing_control_mapping(g_heap+size,previous_heap-size);rc=mprotect(g_heap+size,previous_heap-size,PROT_NONE);}
+            else{
+                changing_control_mapping(g_heap+size,previous_heap-size);
+                rc=mprotect(g_heap+size,previous_heap-size,PROT_NONE);
+#ifdef DM_LINUX_HOST
+                if(!rc)rc=madvise(g_heap+size,previous_heap-size,MADV_DONTNEED);
+#endif
+            }
+#ifdef DM_LINUX_HOST
+            /* The old tail was checked RW/unlocked before decommit. Restore
+             * it on failure, or revoke a failed growth, before returning. */
+            if(rc && mprotect(g_heap+(size>previous_heap?previous_heap:size),
+                               size>previous_heap?size-previous_heap:previous_heap-size,
+                               size>previous_heap?PROT_NONE:PROT_READ|PROT_WRITE))
+                die("SetHeapSize protection rollback errno=%d",errno);
+#endif
             changed_control_mapping();
         }
         if (g_flag.svc) LOG("SetHeapSize %#zx -> base %p mprotect=%d errno=%d", size, g_heap, rc, rc ? errno : 0);
-        if (rc) { regs[0] = 0xD401; return 0; }
+        if (rc) {
+#ifdef DM_LINUX_HOST
+            pthread_rwlock_unlock(&g_permission_lock);
+#endif
+            pthread_mutex_unlock(&g_map_lock); regs[0] = 0xD401; return 0;
+        }
+#ifdef DM_LINUX_HOST
+        if (size < previous_heap) {
+            if(!permission_remove_range((uint64_t)(uintptr_t)(g_heap+size),(uint64_t)(uintptr_t)(g_heap+previous_heap),1,0))die("Heap permission ledger changed after preflight");
+        }
+#endif
         { static int said; if (!said && size) { said = 1; LOG("SetHeapSize：首次设堆成功 %zu MB（应用内存池 %llu MB − 映像 %zu MB；此前被拒 %d 次）", size >> 20, (unsigned long long)(app_pool() >> 20), image_bytes() >> 20, g_heap_rejects); } }
         g_heap_cur = size;
+#ifdef DM_LINUX_HOST
+        pthread_rwlock_unlock(&g_permission_lock);
+#endif
+        pthread_mutex_unlock(&g_map_lock);
         regs[0] = 0; regs[1] = (uint64_t)g_heap; return 0;
     }
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
     case 0x02: {
         uint64_t address=regs[0],size=regs[1],permission=regs[2],region=0,region_size=0;
         uint32_t state=5;
+        pthread_mutex_lock(&g_map_lock);
         if(g_heap && address>=(uint64_t)g_heap && size<=g_heap_cur && address-(uint64_t)g_heap<=g_heap_cur-size){region=(uint64_t)g_heap;region_size=g_heap_cur;}
+#ifdef DM_LINUX_HOST
+        else if(dm_map_find_covering(g_map,g_nmap,address,size,DM_MAP_KIND_PHYSICAL)>=0){region=address;region_size=size;}
+#endif
         else for(int i=0;i<g_nmod;i++) {
             module_t *m=&g_mod[i];uint64_t begin=(uint64_t)m->base+m->data_off;
             if(address>=begin && size<=m->key_page_off-m->data_off && address-begin<=m->key_page_off-m->data_off-size) {
@@ -292,23 +495,53 @@ static uint64_t soul_svc_dispatch_body(int num, uint64_t *regs, uint64_t orig_ad
             }
         }
         uint32_t result=dm_android_permission_validate(address,size,permission,region,region_size,(size_t)sysconf(_SC_PAGESIZE));
+#ifdef DM_LINUX_HOST
+        for(int i=0;i<g_nmap;i++)
+            if(g_map[i].kind==DM_MAP_KIND_STACK && dm_map_overlaps(address,size,g_map[i].src,g_map[i].size))result=(106u<<9)|1u;
+#endif
         pthread_rwlock_wrlock(&g_permission_lock);
+#ifdef DM_LINUX_HOST
+        /* Reprotect a guest range independently of our internal split points.
+         * Normal RW is the default and needs no overlay record. */
+        unsigned store=state!=5 || permission!=3;
+        if(!result)for(unsigned i=0;i<g_npermission;i++)
+            if(dm_map_overlaps(address,size,g_permission[i].base,g_permission[i].size) && g_permission[i].attribute)result=(106u<<9)|1u;
+        if(!result && !permission_remove_range(address,address+size,0,store))result=(103u<<9)|1u;
+#else
         unsigned slot=g_npermission;
         if(!result)for(unsigned i=0;i<g_npermission;i++) {
             if(g_permission[i].base==address && g_permission[i].size==size){slot=i;if(g_permission[i].attribute&16)result=(106u<<9)|1u;break;}
             if(address<g_permission[i].base+g_permission[i].size && g_permission[i].base<address+size){result=(106u<<9)|1u;break;}
         }
         if(!result && slot==256)result=(103u<<9)|1u;
+#endif
         if(!result){
             changing_control_mapping((void *)address,(size_t)size);
-            if(mprotect((void *)address,(size_t)size,permission==3?PROT_READ|PROT_WRITE:permission==1?PROT_READ:PROT_NONE))result=(106u<<9)|1u;
+            if(mprotect((void *)address,(size_t)size,permission==3?PROT_READ|PROT_WRITE:permission==1?PROT_READ:PROT_NONE)) {
+                result=(106u<<9)|1u;
+#ifdef DM_LINUX_HOST
+                if(mprotect((void *)(uintptr_t)address,(size_t)size,PROT_READ|PROT_WRITE))die("Permission rollback errno=%d",errno);
+                for(unsigned i=0;i<g_npermission;i++) {
+                    DmPermission p=g_permission[i];
+                    uint64_t lo=p.base>address?p.base:address,hi=p.base+p.size<address+size?p.base+p.size:address+size;
+                    int protection=p.perm==3?PROT_READ|PROT_WRITE:p.perm==1?PROT_READ:PROT_NONE;
+                    if(lo<hi && mprotect((void *)(uintptr_t)lo,hi-lo,protection))die("Permission overlay rollback errno=%d",errno);
+                }
+#endif
+            }
             changed_control_mapping();
         }
         if(!result) {
+#ifdef DM_LINUX_HOST
+            if(!permission_remove_range(address,address+size,1,store))die("Permission ledger changed after preflight");
+            if(store)g_permission[g_npermission++]=(DmPermission){address,size,(uint32_t)permission,state,0};
+#else
             g_permission[slot].base=address;g_permission[slot].size=size;g_permission[slot].perm=(uint32_t)permission;g_permission[slot].state=state;
             if(slot==g_npermission)g_npermission++;
+#endif
         }
         pthread_rwlock_unlock(&g_permission_lock);
+        pthread_mutex_unlock(&g_map_lock);
         LOG("ANDROID_MEMORY_PERMISSION address=%#llx size=%#llx permission=%llu result=%#x",address,size,permission,result);
         regs[0]=result;return 0;
     }
@@ -341,46 +574,89 @@ static uint64_t soul_svc_dispatch_body(int num, uint64_t *regs, uint64_t orig_ad
 #endif
     case 0x04: {  // MapMemory(dst, src, size)：SDK 建线程时把堆上的栈搬进栈区 | MapMemory(dst, src, size): when creating a thread the SDK moves the stack on the heap into the stack region
         uint64_t dst = regs[0], src = regs[1], size = regs[2];
-        if ((uint8_t *)dst < g_stack || (uint8_t *)dst + size > g_stack + g_stack_cap || map_find(dst, size)) {
+        pthread_mutex_lock(&g_map_lock);
+#ifdef DM_LINUX_HOST
+        int source_ready=!((dst|src|size)&0xFFFu) &&
+                         (dm_map_contains((uint64_t)(uintptr_t)g_heap,g_heap_cur,src,size) ||
+                          dm_map_find_covering(g_map,g_nmap,src,size,DM_MAP_KIND_PHYSICAL)>=0 ||
+                          /* hle_guestthread's aligned_alloc stacks are host
+                           * private anonymous pages, outside the SVC heap.
+                           * Check the whole live RW span before borrowing it. */
+                          (dm_map_range_valid(src,size) &&
+                           !dm_map_overlaps(src,size,(uint64_t)(uintptr_t)g_as,g_reserve) &&
+                           private_anonymous_pages(src,size,1)));
+        pthread_rwlock_rdlock(&g_permission_lock);
+        for(unsigned i=0;i<g_npermission;i++)
+            if(dm_map_overlaps(src,size,g_permission[i].base,g_permission[i].size) &&
+               (g_permission[i].perm!=3 || g_permission[i].attribute))source_ready=0;
+        pthread_rwlock_unlock(&g_permission_lock);
+        for(int i=0;i<g_nmap;i++)
+            if(g_map[i].kind==DM_MAP_KIND_STACK && dm_map_overlaps(src,size,g_map[i].src,g_map[i].size))source_ready=0;
+        if(!source_ready){pthread_mutex_unlock(&g_map_lock);LOG("MapMemory invalid source %#llx+%#llx",src,size);regs[0]=0xDC01;return 0;}
+#endif
+        if (!dm_map_range_valid(dst, size) || !dm_map_range_valid(src, size) ||
+            !dm_map_contains((uint64_t)(uintptr_t)g_stack, g_stack_cap, dst, size) ||
+            !dm_map_exact_insert_ready(g_map, g_nmap, MAX_MAP, dst, size)) {
+            pthread_mutex_unlock(&g_map_lock);
             LOG("MapMemory 目标非法或已占用 %#llx+%#llx", dst, size); regs[0] = 0xDC01; return 0; }
         // 苹果页 16K、Horizon 页 4K：可访问区扩到 16K 边界（多放开的是同区未用页，不影响语义）
         // Apple pages are 16K, Horizon pages 4K: the accessible region is extended to a 16K boundary (the extra pages opened are unused pages of the same region, semantics unaffected)
-        uint64_t lo = dst & ~0x3FFFull, hi = (dst + size + 0x3FFF) & ~0x3FFFull;
+        uint64_t end = dst + size;
+#ifdef DM_LINUX_HOST
+        size_t host_page = dm_host_page_size();
+        if (!host_page || (host_page & (host_page - 1)) || end > UINT64_MAX - (host_page - 1)) {
+            pthread_mutex_unlock(&g_map_lock);
+            regs[0] = 0xDC01; return 0;
+        }
+        uint64_t page_mask = (uint64_t)host_page - 1;
+#else
+        const uint64_t page_mask = 0x3FFF;
+        if (end > UINT64_MAX - page_mask) { pthread_mutex_unlock(&g_map_lock); regs[0] = 0xDC01; return 0; }
+#endif
+        uint64_t lo = dst & ~page_mask, hi = (end + page_mask) & ~page_mask;
         changing_control_mapping((void *)lo,(size_t)(hi-lo));
         int mapping_result=mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE);changed_control_mapping();
         if(mapping_result)die("MapMemory mprotect errno=%d",errno);
         memcpy((void *)dst, (void *)src, size);   // 搬移语义：映射期间源区不被访问（Horizon 把它设为不可访问） | move semantics: the source region is not accessed while mapped (Horizon makes it inaccessible)
-        map_add(dst, size, src, 0x0B /*MappedMemory*/);
+        if (dm_map_insert_exact(g_map, &g_nmap, MAX_MAP, dst, size, src, 0x0B /*MappedMemory*/, DM_MAP_KIND_STACK))
+            die("MapMemory ledger insert after preflight");
+        pthread_mutex_unlock(&g_map_lock);
         if (g_flag.svc) LOG("MapMemory %#llx <- %#llx +%#llx", dst, src, size);
         regs[0] = 0; return 0;
     }
     case 0x05: {  // UnmapMemory(dst, src, size)：内容搬回源区；16K 页可能与相邻映射共用，不收回权限 | UnmapMemory(dst, src, size): contents are moved back to the source region; a 16K page may be shared with an adjacent mapping, permissions are not revoked
         uint64_t dst = regs[0], src = regs[1], size = regs[2];
-        int k = map_find(dst, size);
-        if (!k || g_map[k - 1].base != dst || g_map[k - 1].size != size || g_map[k - 1].src != src) {
+        pthread_mutex_lock(&g_map_lock);
+        int k = dm_map_range_valid(src, size) ?
+            dm_map_find_exact(g_map, g_nmap, dst, size, src, DM_MAP_KIND_STACK) : -1;
+        if (k < 0) {
+            pthread_mutex_unlock(&g_map_lock);
             LOG("UnmapMemory 与映射不符 %#llx+%#llx", dst, size); regs[0] = 0xD401; return 0; }
         memcpy((void *)src, (void *)dst, size);
-        map_del(k - 1);
+        dm_map_remove_at(g_map, &g_nmap, k);
+        pthread_mutex_unlock(&g_map_lock);
         regs[0] = 0; return 0;
     }
     case 0x06: {  // QueryMemory(MemoryInfo* out, PageInfo* pout, addr) → x1 = pageinfo
         uint64_t mi = regs[0], addr = regs[2];
         // MemoryInfo: base(0) size(8) state(0x10) attr(0x14) perm(0x18) ...
-        uint8_t *a = (uint8_t *)addr;
         uint64_t base, size, state, perm;uint32_t attribute=0;
         int k;
-        if (a >= g_heap && a < g_heap + g_heap_cur) { base=(uint64_t)g_heap; size=g_heap_cur; state=5/*Heap*/; perm=3; }
-        else if ((k = map_find(addr, 1))) { base=g_map[k-1].base; size=g_map[k-1].size; state=g_map[k-1].state; perm=3; }
-        else if (a >= g_as && a < g_as + g_reserve) {   // 空闲：到相邻映射/堆边界为止 | free: up to the adjacent mapping/heap boundary
-            uint64_t lo = (uint64_t)g_as, hi = (uint64_t)g_as + g_reserve;
-            if (a >= g_heap) lo = (uint64_t)g_heap + g_heap_cur;
-            else if (hi > (uint64_t)g_heap) hi = (uint64_t)g_heap;
-            for (int i = 0; i < g_nmap; i++) {
-                uint64_t e = g_map[i].base + g_map[i].size;
-                if (e <= addr && e > lo) lo = e;
-                if (g_map[i].base > addr && g_map[i].base < hi) hi = g_map[i].base;
+        pthread_mutex_lock(&g_map_lock);
+        uint64_t heap_base=(uint64_t)(uintptr_t)g_heap, heap_cur=g_heap_cur;
+        uint64_t as_base=(uint64_t)(uintptr_t)g_as;
+        if (g_heap && addr>=heap_base && heap_cur && addr-heap_base<heap_cur) { base=heap_base; size=heap_cur; state=5/*Heap*/; perm=3; }
+        else if ((k = dm_map_find_overlap(g_map, g_nmap, addr, 1)) >= 0) { base=g_map[k].base; size=g_map[k].size; state=g_map[k].state; perm=3; }
+        else if (dm_map_range_valid(as_base, g_reserve) && addr>=as_base && addr-as_base<g_reserve) {   // 空闲：到相邻映射/堆边界为止 | free: up to the adjacent mapping/heap boundary
+            uint64_t lo=as_base, hi=as_base+g_reserve;
+            if (g_heap && heap_base>=lo && heap_base<hi) {
+                if (addr>=heap_base) {
+                    uint64_t heap_end=heap_cur<=hi-heap_base?heap_base+heap_cur:hi;
+                    lo=heap_end;
+                } else hi=heap_base;
             }
-            base=lo; size=hi-lo; state=0; perm=0; }
+            dm_map_free_span(g_map, g_nmap, lo, hi, addr, &base, &size);
+            state=0; perm=0; }
         else {
             // 地址落在「当前宿主线程的栈」里：回报整段栈（状态 0xB = 栈）。SDK 初始化主线程记录时拿当时的 sp 查这里，把回报的区间当主线程栈；
             // 之后 nn::os::GetCurrentStackInfo 会断言 sp 仍在那个区间里，不在就中止。原先对客体地址空间之外的地址一律回报「它所在的 4 KiB 页」，
@@ -410,52 +686,73 @@ static uint64_t soul_svc_dispatch_body(int num, uint64_t *regs, uint64_t orig_ad
         }
         pthread_rwlock_unlock(&g_permission_lock);
 #endif
+#ifdef DM_LINUX_HOST
+        /* MapMemory's copy-based implementation still owns its source until
+         * UnmapMemory copies back. Report the borrowed span as locked, and do
+         * not merge a neighbouring query through that ownership boundary. */
+        for(int i=0;i<g_nmap;i++)if(g_map[i].kind==DM_MAP_KIND_STACK) {
+            uint64_t begin=g_map[i].src,end=begin+g_map[i].size;
+            if(addr>=begin && addr<end){base=begin;size=end-begin;state=5;perm=0;attribute=1;break;}
+            if(begin>addr && begin<base+size)size=begin-base;
+            if(end<=addr && end>base){size=base+size-end;base=end;}
+        }
+#endif
+        pthread_mutex_unlock(&g_map_lock);
         if (mi) { uint64_t *m=(uint64_t*)mi; m[0]=base; m[1]=size; ((uint32_t*)mi)[4]=state; ((uint32_t*)mi)[5]=attribute; ((uint32_t*)mi)[6]=perm; ((uint32_t*)mi)[7]=0; ((uint32_t*)mi)[8]=0; }
         regs[0] = 0; regs[1] = 0; return 0;
     }
-    case 0x2C: case 0x2D: {  // MapPhysicalMemory / UnmapPhysicalMemory(addr, size)：只许在 alias 区内（SDK 的 VammManager 用） | MapPhysicalMemory / UnmapPhysicalMemory(addr, size): only allowed inside the alias region (used by the SDK's VammManager)
-        uint8_t *a = (uint8_t *)regs[0]; size_t size = regs[1];
-        if (!size || size > g_alias_cap || (uintptr_t)a < (uintptr_t)g_alias ||
-            (uintptr_t)a-(uintptr_t)g_alias > g_alias_cap-size) {
-            LOG("SVC %#x 越出 alias 区 %p+%#zx", num, a, size); regs[0] = 0xD401; return 0;
-        }
-#ifdef DM_LINUX_SOULKNIGHT
-        if(g_alias_backing.fd>=0){
-            size_t offset;
-            if(dm_linux_alias_backing_range(&g_alias_backing,a,size,&offset)){
-                regs[0]=0xD401;return 0;
-            }
-        }
-#endif
-        changing_control_mapping(a,size);
-        int rc;
-#ifdef DM_LINUX_SOULKNIGHT
-        if(g_alias_backing.fd>=0){
-            if(g_alias_pools.budget){
-                pthread_mutex_lock(&g_alias_pools_lock);
-                rc=num==0x2C?dm_linux_alias_pools_map(&g_alias_pools,&g_alias_backing,a,size)
-                            :dm_linux_alias_pools_unmap(&g_alias_pools,&g_alias_backing,a,size);
-                int error=errno;pthread_mutex_unlock(&g_alias_pools_lock);errno=error;
-            }else rc=num==0x2C?dm_linux_alias_backing_map(&g_alias_backing,a,size)
-                              :dm_linux_alias_backing_unmap(&g_alias_backing,a,size);
-        }
-        else
-#endif
-            rc = num == 0x2C ? mprotect(a, size, PROT_READ | PROT_WRITE)
-                             : (madvise(a, size, MADV_FREE), mprotect(a, size, PROT_NONE));
-        changed_control_mapping();
-#ifdef DM_LINUX_SOULKNIGHT
-        if(rc&&g_alias_backing.fd>=0&&num==0x2C&&(errno==ENOSPC||errno==ENOMEM||errno==EINVAL)){
-            /* Disk/RAM admission failures are ordinary Horizon allocation
-             * failures. Let the original allocator handle them before any
-             * writable mapping has been exposed. */
-            LOG("LINUX_ALIAS_BACKING_LIMIT requested=%zu errno=%d",size,errno);
+    case 0x2C: case 0x2D: {  // Physical commits operate only inside the alias reservation.
+        uint64_t begin=regs[0], size=regs[1];
+        if (!dm_map_contains((uint64_t)(uintptr_t)g_alias,g_alias_cap,begin,size)) {
             regs[0]=0xD401;return 0;
         }
+#ifdef DM_LINUX_HOST
+        size_t page=dm_host_page_size();
+        if (!page || begin%page || size%page) {regs[0]=0xD401;return 0;}
+        int commit=num==0x2C;
+        pthread_mutex_lock(&g_map_lock);
+        pthread_rwlock_wrlock(&g_permission_lock);
+        /* Horizon maps only Free portions, retaining existing Normal pages;
+         * Unmap accepts both Normal and Free. Normal's public type is 5, not
+         * the obsolete Alias type 7 (the reservation's name is not its state).
+         * ABI cross-check: Atmosphere 3e891501, KPageTableBase physical APIs. */
+        int ready=commit ? dm_map_physical_insert_ready(g_map,g_nmap,MAX_MAP,begin,size,5)
+                         : dm_map_remove_physical_ready(g_map,g_nmap,MAX_MAP,begin,size);
+        if(!commit) {
+            ready=ready && permission_remove_range(begin,begin+size,0,0);
+            for(unsigned i=0;i<g_npermission;i++)
+                if(dm_map_overlaps(begin,size,g_permission[i].base,g_permission[i].size) && g_permission[i].attribute)ready=0;
+            for(int i=0;i<g_nmap;i++)
+                if(g_map[i].kind==DM_MAP_KIND_STACK && dm_map_overlaps(begin,size,g_map[i].src,g_map[i].size))ready=0;
+        }
+        if (!ready) {pthread_rwlock_unlock(&g_permission_lock);pthread_mutex_unlock(&g_map_lock);regs[0]=0xD401;return 0;}
+        int rc=0;
+        if (commit || dm_map_find_overlap(g_map,g_nmap,begin,size)>=0) {
+            changing_control_mapping((void *)(uintptr_t)begin,(size_t)size);
+            rc=commit ? physical_host_commit_gaps(begin,size) : physical_host_change(begin,(size_t)size,0);
+            changed_control_mapping();
+        }
+        if (!rc) {
+            int ledger=commit ? dm_map_insert_physical(g_map,&g_nmap,MAX_MAP,begin,size,5)
+                              : dm_map_remove_physical(g_map,&g_nmap,MAX_MAP,begin,size);
+            if (ledger) die("Physical ledger changed after preflight");
+            if(!commit && !permission_remove_range(begin,begin+size,1,0))die("Physical permission ledger changed after preflight");
+        }
+        pthread_rwlock_unlock(&g_permission_lock);
+        pthread_mutex_unlock(&g_map_lock);
+        if (rc) {
+            LOG("Physical memory host operation failed errno=%d",errno);
+            regs[0]=0xD401;return 0;
+        }
+#else
+        void *address=(void *)(uintptr_t)begin;
+        changing_control_mapping(address,(size_t)size);
+        int rc=num==0x2C ? mprotect(address,(size_t)size,PROT_READ|PROT_WRITE)
+                        : (madvise(address,(size_t)size,MADV_FREE),mprotect(address,(size_t)size,PROT_NONE));
+        changed_control_mapping();
+        if(rc)die("Physical memory host operation errno=%d",errno);
 #endif
-        if (rc) die("SVC %#x mprotect %p+%#zx errno=%d", num, a, size, errno);
-        if (g_flag.svc) LOG("%sPhysicalMemory %p+%#zx", num == 0x2C ? "Map" : "Unmap", a, size);
-        regs[0] = 0; return 0;
+        regs[0]=0;return 0;
     }
     case 0x26: {  // Break(reason, ptr, size)：SDK 致命中止 | Break(reason, ptr, size): SDK fatal abort
         uint32_t res = (regs[1] && regs[2] >= 4) ? *(uint32_t *)regs[1] : 0;

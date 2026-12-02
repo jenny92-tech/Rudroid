@@ -55,10 +55,12 @@ static VkBufferUsageFlags shared_pool_usage(void) {
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 }
 static void shared_pool_create(VPool *pool) {
-    extern int dm_guest_heap_readable(uint64_t,size_t);
+    void dm_linux_guest_mapping_lock(void),dm_linux_guest_mapping_unlock(void);
+    dm_linux_guest_mapping_lock();
+    int dm_linux_guest_heap_migration_ready(uint64_t,uint64_t);
     long page=sysconf(_SC_PAGESIZE);
     if(page<=0||(uintptr_t)pool->guest%(unsigned long)page||pool->size%(unsigned long)page||
-        !dm_guest_heap_readable((uint64_t)(uintptr_t)pool->guest,pool->size))die("Linux shared pool must be page-aligned owned guest heap",pool->size);
+        !dm_linux_guest_heap_migration_ready((uint64_t)(uintptr_t)pool->guest,pool->size))die("Linux shared pool must be page-aligned owned guest heap",pool->size);
     /* Migration happens synchronously during MemoryPoolInitialize, before the
      * caller can publish the initialized pool. Never migrate a live lazy pool. */
     void dm_linux_memory_guard_allocation(uint64_t,uint64_t,unsigned);
@@ -97,6 +99,7 @@ static void shared_pool_create(VPool *pool) {
     memcpy(buffer.map,pool->guest,pool->size);
     void *guest=mmap((void *)pool->guest,pool->size,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_FIXED,fd,0);
     if(guest!=pool->guest)die("Linux shared pool guest migration",errno);
+    dm_linux_guest_mapping_unlock();
     fprintf(stderr,"[nvn-vulkan] LINUX_SHARED_POOL bytes=%llu allocation=%llu type=%u flags=%#x address=%p heap=%s ownership_sync=1\n",
         (unsigned long long)pool->size,(unsigned long long)requirements.size,type,G.memory.memoryTypes[type].propertyFlags,(const void *)pool->guest,heap_path);
 }

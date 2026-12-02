@@ -1027,8 +1027,16 @@ HLE_FORCE("_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", "fsp-srv → 递归删除
     HP(path); RW(); linux_save_changed_path(hp);return rm_tree(hp) ? err_res("rmtree", hp) : RES_OK;
 }
 HLE_FORCE("_ZN2nn2fs10RenameFileEPKcS2_", "fsp-srv → rename(2)", Result, h_fs_RenameFile, const char *from, const char *to) {
-    HP(from); RW(); char hp2[1024];
-    if (!host_path_ex(to, hp2, sizeof hp2, NULL, 1)) return err_res("rename path", to);
+    HP(from); RW(); char hp2[1024]; int target_ro = 0;
+    if (!host_path_ex(to, hp2, sizeof hp2, &target_ro, 1)) return err_res("rename path", to);
+    /* Both paths are resolved under PATH_LOCK. Mount names are unique: host
+     * directories sharing a filesystem (or even a root) still cannot bypass
+     * the guest read-only/transaction boundary with a cross-mount rename. */
+    if (target_ro) { errno = EROFS; return err_res("rename readonly target", to); }
+    size_t mount_length = (size_t)(strchr(from, ':') - from);
+    if ((size_t)(strchr(to, ':') - to) != mount_length || strncmp(from, to, mount_length)) {
+        errno = EXDEV; return err_res("rename cross mount", to);
+    }
     if (!access(hp2, F_OK)) return RES_PATH_EXISTS;
     if (rename(hp, hp2)) return err_res("rename", hp);
     linux_save_changed_path(hp);linux_save_changed_path(hp2);
