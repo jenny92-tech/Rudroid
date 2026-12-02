@@ -206,6 +206,7 @@ fn unsafe_stays_within_each_crates_budget() {
         ("capability/engine/native_activity", 5),
         ("capability/linux/android_asset_packs", 0),
         ("capability/linux/log_stderr", 2),
+        ("capability/linux/proc_memory", 1), // Owned Linux stdio stream.
         // Typed GL allocation/presentation, borrowed GL wrappers and quiescent cleanup.
         // Typed GLES identity/capability queries, audio enumeration and shader lifecycle/draw
         // boundaries; texture prototypes, checked CPU/PBO read leases and synchronous upload

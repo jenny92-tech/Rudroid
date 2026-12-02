@@ -2,10 +2,16 @@
 # INPUT: Maintained Linux and shared runtime source cone.
 # OUTPUT: Content identity shared by the Release compiler and package gate.
 # POS: Source identity excludes generated outputs, fixtures and private tables.
-import hashlib,os
+import hashlib,os,sys
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from build_revision import shared_inputs
+finally:
+    sys.path.pop(0)
+
 EXCLUDED={'out','tests','bin','obj','__pycache__'}
 PRIVATE={'dm_vault_tab.h','dm_hud_exp.h','dm_bright_levels.inc'}
 BUILD_FILES={'Makefile','build.sh','build.py','build_revision.py','source_revision.py','runtime_identity.py'}
@@ -23,12 +29,11 @@ def source_revision():
                 files.append(path)
     files.append(ROOT/'dm/third_party/bcdec/bcdec.h')
     crates = ROOT.parents[1]
-    shared = crates / 'capability/linux/sdl_wayland'
-    files.extend(shared / name for name in ('window.c', 'window.h'))
+    files.extend(shared_inputs(crates))
     digest=hashlib.sha256()
     for path in sorted(files):
         if path.is_symlink(): raise ValueError('linked runtime source input')
-        base = crates if path.parent == shared else ROOT
+        base = ROOT if ROOT in path.parents else crates
         name=path.relative_to(base).as_posix().encode();data=path.read_bytes()
         digest.update(len(name).to_bytes(4,'little'));digest.update(name)
         digest.update(len(data).to_bytes(8,'little'));digest.update(data)

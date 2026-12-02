@@ -27,6 +27,7 @@ members = [
     "capability/android/reply_catalog/format",
     "capability/linux/sdl_runtime",
     "capability/linux/log_stderr",
+    "capability/linux/proc_memory",
     "capability/linux/android_asset_packs",
     "capability/engine/native_activity",
     "capability/unity/player_lifecycle",

@@ -7,6 +7,18 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 PRIVATE_GENERATED={'dm_vault_tab.h','dm_hud_exp.h','dm_bright_levels.inc'}
 
+def shared_inputs(crates):
+    linux = crates / 'capability/linux'
+    memory = linux / 'proc_memory'
+    asm = memory / 'nx_meminfo.S'
+    sources = [memory / name for name in ('nx.rs', 'src/lib.rs', 'emit.sh')]
+    header = asm.read_bytes().splitlines()[1:4]
+    expected = [b'// ' + hashlib.sha256(p.read_bytes()).hexdigest().encode()
+                + b'  ' + p.relative_to(memory).as_posix().encode() for p in sources]
+    if header != expected:
+        raise ValueError('Stale nx_meminfo.S: regenerate with docker-rust.sh proc-memory-asm')
+    return [linux/'sdl_wayland/window.c', linux/'sdl_wayland/window.h', asm, *sources]
+
 def source_revision():
     files=[]
     for directory in ('dm/linux','dm/host','dm/gfx','dm/android'):
@@ -19,12 +31,11 @@ def source_revision():
                 files.append(path)
     files.append(ROOT/'dm/third_party/bcdec/bcdec.h')
     crates = ROOT.parents[1]
-    shared = crates / 'capability/linux/sdl_wayland'
-    files.extend(shared / name for name in ('window.c', 'window.h'))
+    files.extend(shared_inputs(crates))
     digest=hashlib.sha256()
     for path in sorted(files):
         if path.is_symlink(): raise ValueError('linked runtime source input')
-        base = crates if path.parent == shared else ROOT
+        base = ROOT if ROOT in path.parents else crates
         name=path.relative_to(base).as_posix().encode();data=path.read_bytes()
         digest.update(len(name).to_bytes(4,'little'));digest.update(name)
         digest.update(len(data).to_bytes(8,'little'));digest.update(data)

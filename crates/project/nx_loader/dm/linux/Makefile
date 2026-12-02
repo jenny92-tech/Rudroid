@@ -18,6 +18,8 @@ else ifneq ($(GAME_BUILD),90447)
 $(error GAME_BUILD must be 90447 or 94012)
 endif
 
+PROC_MEMORY = ../../../../capability/linux/proc_memory/nx_meminfo.S
+
 .PHONY: all
 all: $(OUT)/d2r-linux-capabilities $(OUT)/presentation-transfer $(OUT)/d2r-linux-host-probe $(OUT)/d2r-linux $(OUT)/d2r-linux-novideo
 
@@ -30,11 +32,11 @@ $(OUT)/d2r-linux-capabilities: capabilities.c | $(OUT)
 $(OUT)/presentation-transfer: ../android/tests/t_present_device.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o "$@" "$<" $(LDLIBS)
 
-$(OUT)/memory-guard-probe: tests/memory_guard.c memory_guard.c memory_guard.h | $(OUT)
-	$(CC) $(CFLAGS) -o "$@" tests/memory_guard.c memory_guard.c
+$(OUT)/memory-guard-probe: tests/memory_guard.c memory_guard.c $(PROC_MEMORY) memory_guard.h | $(OUT)
+	$(CC) $(CFLAGS) -o "$@" tests/memory_guard.c memory_guard.c $(PROC_MEMORY)
 
-$(OUT)/shared-buffer-probe: shared_buffer_probe.c memory_guard.c memory_guard.h | $(OUT)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o "$@" shared_buffer_probe.c memory_guard.c $(LDLIBS)
+$(OUT)/shared-buffer-probe: shared_buffer_probe.c memory_guard.c $(PROC_MEMORY) memory_guard.h | $(OUT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o "$@" shared_buffer_probe.c memory_guard.c $(PROC_MEMORY) $(LDLIBS)
 
 $(OUT)/cpu-probe: cpu_probe.c | $(OUT)
 	$(CC) $(CFLAGS) -o "$@" "$<"
@@ -100,7 +102,7 @@ $(OUT)/d2r-linux-host-probe: $(HOST_SRC) $(HOST_HEADERS) thread_slots.h ../host/
 
 SDL_WAYLAND = ../../../../capability/linux/sdl_wayland
 override CPPFLAGS += -I$(SDL_WAYLAND)/..
-GFX_SRC = front_sdl.c keyboard_sdl.c exit_menu.c status_hud.c $(SDL_WAYLAND)/window.c window_vulkan.c audio_sdl.c memory_guard.c snapshot_store.c platform_clock.c wait_trace.c ../host/hle_audio.c ../host/hle_swkbd.c ../android/diagnostics.c ../android/nvn_translation_queue.c \
+GFX_SRC = front_sdl.c keyboard_sdl.c exit_menu.c status_hud.c $(SDL_WAYLAND)/window.c window_vulkan.c audio_sdl.c memory_guard.c $(PROC_MEMORY) snapshot_store.c platform_clock.c wait_trace.c ../host/hle_audio.c ../host/hle_swkbd.c ../android/diagnostics.c ../android/nvn_translation_queue.c \
 	../gfx/hle_vi.c ../gfx/nvn/hle_nvn.c ../gfx/nvn/nvn_entry.S ../gfx/nvn/nvn_thunks.S \
 	../gfx/nvn/nvn_tex.c ../gfx/nvn/nvn_dirty.c ../gfx/nvn/nvn_vk.c \
 	../gfx/tex/nvn_deswizzle.c ../gfx/tex/nvn_bcdec.c

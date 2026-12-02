@@ -58,3 +58,8 @@ python3 dm/linux/package_runtime.py --build-dir /path/to/build --out /path/to/ne
 Packaging statically validates a complete ARM64 executable, its Release marker, kind, game tag and current source revision. It rejects a stale or diagnostic binary without executing it. Optional WSI libraries require separate provenance and target validation.
 
 Synthetic Python tests use temporary fixtures. Hardware, original-game and driver acceptance are separate tasks. Do not start games or connect to devices for a source-only review.
+
+The build also mounts `crates/capability/linux/proc_memory/` from the same checkout.
+Make assembles its source-matched Rust-generated AArch64 binding with the existing
+GNU compiler. A clean NX build needs neither Cargo nor a prebuilt archive. The
+Release identity includes the Rust source, compilation recipe and assembler input.

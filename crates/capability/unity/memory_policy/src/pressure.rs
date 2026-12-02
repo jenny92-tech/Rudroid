@@ -3,6 +3,7 @@
 //! POS:    keeps RAM, swap and stalls distinct; samples read-only kernel interfaces
 #![forbid(unsafe_code)]
 
+use rudroid_linux_proc_memory::{kib_field, MemInfo, ReadError};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -25,15 +26,6 @@ pub struct Psi {
     pub scope: &'static str,
     pub some_avg10: Option<f64>,
     pub full_avg10: Option<f64>,
-}
-
-fn kib_field(text: &str, wanted: &str) -> Option<u64> {
-    text.lines().find_map(|line| {
-        let mut words = line.split_whitespace();
-        (words.next()? == wanted).then_some(())?;
-        let value = words.next()?.parse::<u64>().ok()?;
-        (words.next()? == "kB" && words.next().is_none()).then_some(value)
-    })
 }
 
 fn psi(text: &str, scope: &'static str) -> Option<Psi> {
@@ -75,11 +67,6 @@ fn read_small(path: &Path) -> io::Result<String> {
         ));
     }
     String::from_utf8(bytes[..len].to_vec()).map_err(|_| io::ErrorKind::InvalidData.into())
-}
-
-fn meminfo(text: &str) -> Option<u64> {
-    // Older kernels: conservative free-only fallback, not fabricated zero.
-    kib_field(text, "MemAvailable:").or_else(|| kib_field(text, "MemFree:"))
 }
 
 struct CgroupLimit {
@@ -222,15 +209,22 @@ impl MemorySource {
     }
 
     pub fn sample(&self) -> io::Result<MemorySample> {
-        self.sample_with(read_small)
+        let info = MemInfo::read().map_err(|err| match err {
+            #[cfg(not(target_os = "linux"))]
+            ReadError::Unsupported => io::Error::from(io::ErrorKind::Unsupported),
+            ReadError::Io(errno) => io::Error::from_raw_os_error(errno),
+            ReadError::TooLarge => io::Error::new(io::ErrorKind::InvalidData, "memory file too large"),
+        })?;
+        self.sample_with(info, read_small)
     }
 
     fn sample_with(
         &self,
+        info: MemInfo,
         mut read: impl FnMut(&Path) -> io::Result<String>,
     ) -> io::Result<MemorySample> {
-        let text = read(Path::new("/proc/meminfo"))?;
-        let host_available_kib = meminfo(&text).ok_or_else(|| {
+        // Older kernels expose only MemFree. Keep that conservative fallback local.
+        let host_available_kib = info.available.or(info.free).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "meminfo has no available/free value",
@@ -252,8 +246,8 @@ impl MemorySource {
             ),
             host_available_kib,
             cgroup_headroom_kib,
-            host_swap_total_kib: kib_field(&text, "SwapTotal:"),
-            host_swap_free_kib: kib_field(&text, "SwapFree:"),
+            host_swap_total_kib: info.swap_total,
+            host_swap_free_kib: info.swap_free,
             cgroup_swap_headroom_kib: None,
             cgroup_memsw_headroom_kib,
             psi: None,

@@ -14,6 +14,7 @@ The root noncommercial license does not replace these third-party terms.
 
 SDL Wayland native-window query
 Source: crates/capability/linux/sdl_wayland, extracted from NX Linux window_vulkan.c
+The same MIT terms cover crates/capability/linux/proc_memory, ported from the NX memory guard.
 
 MIT License
 

@@ -14,17 +14,17 @@ static uint64_t next_poll;
 static atomic_flag exiting=ATOMIC_FLAG_INIT;
 static int trim_enabled;
 static _Atomic uint64_t last_trim;
-static uint64_t memory_counter(const char *name) {
-    FILE *input=fopen("/proc/meminfo","r");
-    if(!input)die("Linux memory guard cannot read MemAvailable");
-    char line[160],key[64],unit[8];unsigned long long kb=0;int found=0;
-    while(fgets(line,sizeof line,input))if(sscanf(line,"%63s %llu %7s",key,&kb,unit)==3&&
-        !strcmp(key,name)&&!strcmp(unit,"kB")){found=1;break;}
-    fclose(input);
-    if(!found||kb>UINT64_MAX/1024)die("Linux memory guard invalid MemAvailable");
-    return (uint64_t)kb*1024;
+/* The ARM64 Make binding returns only whole KiB expressed in bytes.
+ * The two unaligned values distinguish an I/O failure from invalid data. */
+extern uint64_t nx_meminfo_bytes(uint32_t total);
+static uint64_t memory_counter(uint32_t total) {
+    uint64_t bytes=nx_meminfo_bytes(total);
+    const char *name=total?"MemTotal":"MemAvailable";
+    if(bytes==UINT64_MAX)die("Linux memory guard cannot read %s",name);
+    if(bytes==UINT64_MAX-1)die("Linux memory guard invalid %s",name);
+    return bytes;
 }
-static uint64_t available(void) { return memory_counter("MemAvailable:"); }
+static uint64_t available(void) { return memory_counter(0); }
 static uint64_t available_for(uint64_t bytes) {
     uint64_t free_bytes=available();
     /* Return only unused glibc pages. Guest mappings, live objects and the
@@ -58,7 +58,7 @@ static void limit(uint64_t free_bytes,uint64_t requested,uint64_t live,unsigned 
     _exit(75);
 }
 void dm_linux_memory_guard_init(void) {
-    uint64_t physical=memory_counter("MemTotal:");
+    uint64_t physical=memory_counter(1);
     if(!physical)die("Linux memory guard invalid MemTotal");
     reserve=dm_linux_memory_reserve_for_total(physical);
     const char *trim=getenv("DM_LINUX_MALLOC_TRIM");trim_enabled=trim&&!strcmp(trim,"1");

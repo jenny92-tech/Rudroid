@@ -14,6 +14,9 @@ class RuntimeIdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'crates/project/nx_loader'
             shared = root.parents[1] / 'capability/linux/sdl_wayland'
+            import shutil
+            actual = next(parent for parent in Path(__file__).resolve().parents if parent.name == 'crates')
+            shutil.copytree(actual/'capability/linux/proc_memory', shared.parent/'proc_memory')
             shared.mkdir(parents=True)
             for name in ('window.c', 'window.h'):
                 (shared / name).write_text('fixture')

@@ -103,3 +103,5 @@ Rudroid 的可执行入口分三类，**先查本表再动手**；禁止为同�
 - [ ] 用户步骤只出现在 BUILD-DOCKER 或 tools/README（本表不堆命令全文）  
 - [ ] 无第二套同名用途的脚本留在树内或 `.scratch` 被误当成正式入口  
 - [ ] 弃用入口已删除或在本表标为非现行，并去掉文档/CI/启动器引用  
+
+`docker-rust.sh proc-memory-asm` regenerates the NX C-only build input from the shared Rust reader. See [build instructions](../BUILD-DOCKER.md).

@@ -5,12 +5,13 @@
 set -euo pipefail
 
 usage() {
-    echo 'Usage: bash crates/scripts/docker-rust.sh {build|test|check} [--release | --debug] [--thin-lto] [--diag-probes] [--pgo-generate | --pgo-use <profdata>] [--sdl | --vulkan | --portable-wayland | --malisx2 [--driver-only]] [-- <cargo args>] (default: Release)' >&2
+    echo 'Usage: bash crates/scripts/docker-rust.sh {build|test|check|proc-memory-asm} [--release | --debug] [--thin-lto] [--diag-probes] [--pgo-generate | --pgo-use <profdata>] [--sdl | --vulkan | --portable-wayland | --malisx2 [--driver-only]] [-- <cargo args>] (default: Release)' >&2
     exit 2
 }
 [ "$#" -gt 0 ] || usage
 action="$1"; shift
-case "$action" in build|test|check) ;; *) usage ;; esac
+[ "$action" != proc-memory-asm ] || [ "$#" = 0 ] || usage
+case "$action" in build|test|check|proc-memory-asm) ;; *) usage ;; esac
 args=(--locked)
 features=''
 sdl=0
@@ -148,6 +149,10 @@ if [ "$action" = test ] && [ "$sdl" = 1 ]; then
     # client and immediately create another SDL session in the same process.
     command=(xvfb-run -a -e /dev/stderr -s '-screen 0 1280x1024x24 -noreset' "${command[@]}")
     display=1
+fi
+if [ "$action" = proc-memory-asm ]; then
+    command=(sh capability/linux/proc_memory/emit.sh /work/crates/target/nx_meminfo.S)
+    args=()
 fi
 name='rudroid-rust'
 # Only a live run counts: a stale exited/created container with the name makes

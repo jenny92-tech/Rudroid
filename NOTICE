@@ -34,7 +34,7 @@ remain references, not assertions that Rudroid owns an upstream implementation.
 This notice does not claim rights over Bogodroid's C++ code or other contributors'
 work, or grant permission to relicense such material.
 
-crates/capability/linux/sdl_wayland/ retains the MIT terms in its LICENSE.
+crates/capability/linux/sdl_wayland/ and crates/capability/linux/proc_memory/ retain the NX MIT terms in their LICENSE files.
 
 crates/project/nx_loader/ is the independent MIT-licensed NX Linux source project. See
 crates/project/nx_loader/LICENSE, crates/project/nx_loader/SOURCE-ORIGINS.md and the retained component notices.

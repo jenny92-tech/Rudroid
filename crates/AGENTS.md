@@ -84,6 +84,7 @@ and sync that table with this Contents section.
 | zlib | `capability/android/zlib/` | `android_zlib`: zlib ABI over host libz |
 | Reply catalog | `capability/android/reply_catalog/` | `reply_catalog`: fixed JNI replies; `format/` is its plain library |
 | Addons | `capability/android/addon/` | `gms`, `play_core`, `levelplay`, `fmod`, and `unity_burst`/`unity_helpers`/`xlua` on `after_unity_module` |
+| Procfs memory | `capability/linux/proc_memory/` | MIT Rust reader shared by Unity pressure and the freestanding NX Make binding |
 | SDL runtime | `capability/linux/sdl_runtime/` | `platform_sdl_runtime`: window/GLES, optional Vulkan, guest EGL, audio, input |
 | stderr log | `capability/linux/log_stderr/` | `platform_log_stderr`: optional log sink |
 | Player lifecycle | `capability/unity/player_lifecycle/` | Plain library: Unity prepare/bootstrap/run shared by profiles |

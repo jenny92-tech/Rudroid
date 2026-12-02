@@ -14,10 +14,9 @@ fn idle_sampling_reads_only_allocation_limits_and_preserves_v1_memsw() {
     };
     let mut reads = Vec::new();
     let sample = source
-        .sample_with(|path| {
+        .sample_with(MemInfo::parse(b"MemAvailable: 1024 kB\nSwapFree: 4096 kB\n"), |path| {
             reads.push(path.to_owned());
             Ok(match path.to_str().unwrap() {
-                "/proc/meminfo" => "MemAvailable: 1024 kB\nSwapFree: 4096 kB\n",
                 "/cg/memory.limit" => "262144",
                 "/cg/memory.current" => "0",
                 "/cg/memsw.max" => "65536",
@@ -27,7 +26,7 @@ fn idle_sampling_reads_only_allocation_limits_and_preserves_v1_memsw() {
             .into())
         })
         .unwrap();
-    assert_eq!(reads.len(), 5);
+    assert_eq!(reads.len(), 4);
     assert_eq!(sample.available_kib, 32);
     assert_eq!(sample.cgroup_headroom_kib, Some(256));
     assert_eq!(sample.cgroup_memsw_headroom_kib, Some(32));
@@ -51,10 +50,13 @@ fn warmup_hysteresis_cooldown_and_single_pending_request() {
 }
 #[test]
 fn older_kernel_fallback_and_invalid_units() {
-    assert_eq!(meminfo("MemFree: 40 kB\nMemAvailable: 120 kB\n"), Some(120));
-    assert_eq!(meminfo("MemFree: 40 kB\n"), Some(40));
-    assert_eq!(meminfo("MemAvailable: invalid kB\n"), None);
-    assert_eq!(meminfo("MemAvailable: 100 MB\n"), None);
+    let source = MemorySource { limits: vec![], cgroup_psi: None };
+    let sample = |text| source.sample_with(MemInfo::parse(text), |_| panic!("unexpected read"));
+    assert_eq!(sample(b"MemFree: 40 kB\nMemAvailable: 120 kB").unwrap().available_kib, 120);
+    assert_eq!(sample(b"MemFree: 40 kB").unwrap().available_kib, 40);
+    assert_eq!(sample(b"MemAvailable: 100 MB").unwrap_err().kind(), io::ErrorKind::InvalidData);
+    #[cfg(target_os = "linux")]
+    assert!(MemorySource::discover().sample().unwrap().host_available_kib > 0);
 }
 #[test]
 fn cgroups_include_ancestors_and_handle_subtree_mounts() {
@@ -88,7 +90,7 @@ fn cgroups_include_ancestors_and_handle_subtree_mounts() {
 #[test]
 fn swap_is_separate_from_ram_and_v1_combined_limits() {
     let text = "MemAvailable: 40 kB\nSwapTotal: 2048 kB\nSwapFree: 1024 kB\n";
-    assert_eq!(meminfo(text), Some(40));
+    assert_eq!(MemInfo::parse(text.as_bytes()).available, Some(40));
     assert_eq!(kib_field(text, "SwapFree:"), Some(1024));
     assert_eq!(kib_field("SwapFree: 0 kB\n", "SwapFree:"), Some(0));
     assert_eq!(kib_field("MemAvailable: 40 kB\n", "SwapFree:"), None);

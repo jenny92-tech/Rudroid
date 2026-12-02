@@ -26,7 +26,7 @@ Capability `unity_memory_policy`, kind `runtime`, requires `il2cpp_patch`; optio
 
 | Name | Path | Responsibility |
 |------|------|----------------|
-| Manifest | `Cargo.toml` | `cdylib` + `rlib` `unity_memory_policy`; depends on common and unity-common |
+| Manifest | `Cargo.toml` | `cdylib` + `rlib` `unity_memory_policy`; depends on common, unity-common and the shared Linux proc_memory reader |
 | Controller | `src/lib.rs` | Descriptor, config, event subscription, owner-thread `Controller` |
 | Engine | `src/engine.rs` | Metadata checks over unity-common `il2cpp::Il2cpp`, handle ABI gate, `GcRoot`-held operation |
 | Policy | `src/policy.rs` | `ReclaimPolicy` notify, grace, recheck, unload, cooldown |

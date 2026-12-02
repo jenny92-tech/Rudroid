@@ -310,3 +310,9 @@ feature 图。CLI 仍在成功完成 Unity、音频 worker 和服务退出后走
 输入时间线及退出码。不要混入此前源码或模拟场景数据。反馈版重新完成同 kit、
 test-marker、GLIBC2.28审计后，才能与同源码普通 Release 比较；缺失场景/函数的
 训练覆盖不等于通用优化，也不能用单一标题结果给所有设备默认开启。
+
+NX 的独立 GNU Make 环境通过 AArch64 汇编编译公共 Rust 内存读取器。修改
+`capability/linux/proc_memory` 后从仓库根运行 `bash crates/scripts/docker-rust.sh proc-memory-asm`，
+再把 `crates/target/docker-linux-arm64/target/nx_meminfo.S` 复制到
+`crates/capability/linux/proc_memory/nx_meminfo.S`。该目标使用固定 Rust 编译器并保留 x18。
+`test --release -- -p rudroid-linux-proc-memory` 重新生成并比对汇编，使用真实 NX C 守卫检查失败路径。

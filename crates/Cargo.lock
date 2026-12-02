@@ -285,6 +285,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rudroid-linux-proc-memory"
+version = "0.0.0"
+
+[[package]]
 name = "rudroid-linux-sdl-runtime"
 version = "0.0.0"
 dependencies = [
@@ -400,6 +404,7 @@ name = "rudroid-unity-memory-policy"
 version = "0.0.0"
 dependencies = [
  "rudroid-common",
+ "rudroid-linux-proc-memory",
  "rudroid-unity-common",
 ]
 

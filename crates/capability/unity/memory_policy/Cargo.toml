@@ -11,5 +11,6 @@ name = "unity_memory_policy"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+rudroid-linux-proc-memory = { path = "../../linux/proc_memory" }
 rudroid-common = { path = "../../../common" }
 rudroid-unity-common = { path = "../common" }
