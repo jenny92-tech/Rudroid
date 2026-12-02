@@ -292,6 +292,7 @@ dependencies = [
  "libloading",
  "rudroid-common",
  "rudroid-host-config",
+ "rudroid-native-build",
  "rudroid-test-support",
  "sdl2",
 ]

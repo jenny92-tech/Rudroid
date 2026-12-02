@@ -5,6 +5,8 @@
 ## Role
 Capability `platform_sdl_runtime`, kind `platform`, no `requires`; deployed for Silksong. The loader dlsyms its C API (symbols and report layout shared through `rudroid_common::sdl_abi`). The real backend needs the optional `sdl` feature, enabled by the device build through the kit features.
 
+The Vulkan backend compiles the [shared SDL2 Wayland query](../../../project/nxloader/dm/linux/sdl_wayland/window.h) through native-build. SDL retains ownership of both handles through the window lifetime.
+
 ## Design
 
 - Startup selects and verifies a real GLES context, reporting measured drawable

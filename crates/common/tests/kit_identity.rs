@@ -31,6 +31,8 @@ fn real_workspace_walk_sees_every_member_and_the_lockfile() {
         "capability/android/elf_load/src/lib.rs",
         "capability/unity/gamepatch/silksong/src/lib.rs",
         "project/unity_loader/src/main.rs",
+        "project/nxloader/dm/linux/sdl_wayland/window.c",
+        "project/nxloader/dm/linux/sdl_wayland/window.h",
     ] {
         assert!(
             rels.contains(&must_see),
@@ -42,7 +44,7 @@ fn real_workspace_walk_sees_every_member_and_the_lockfile() {
         !rels.iter().any(|r| r.contains("target/")),
         "build output must never feed the kit identity"
     );
-    assert!(!rels.iter().any(|r| r.starts_with("project/nxloader/")));
+    assert!(rels.iter().filter(|r| r.starts_with("project/nxloader/")).all(|r| r.starts_with("project/nxloader/dm/linux/sdl_wayland/")));
     // The absolute mirror of each rel path is what build.rs emits as the
     // cargo:rerun-if-changed watch target.
     for file in walk.files.iter().take(8) {

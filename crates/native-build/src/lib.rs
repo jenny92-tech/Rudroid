@@ -95,17 +95,27 @@ pub fn toolchain(host: &str) -> (&'static str, &'static str) {
 /// target is not [`NATIVE_TARGET`]. Panics with the failing source named,
 /// which fails the build script.
 pub fn build(native: &NativeSources) -> bool {
+    compile(native, false)
+}
+
+/// Portable C boundary for native Linux hosts and the supported ARM64 cross target.
+pub fn build_linux_c(native: &NativeSources) -> bool {
+    compile(native, true)
+}
+
+fn compile(native: &NativeSources, allow_native_linux: bool) -> bool {
     for path in native.sources.iter().chain(native.headers) {
         println!("cargo:rerun-if-changed={path}");
     }
     let target = env::var("TARGET").expect("TARGET");
-    if target != NATIVE_TARGET {
+    let host = env::var("HOST").expect("HOST");
+    let native_linux = allow_native_linux && host == target && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
+    if target != NATIVE_TARGET && !native_linux {
         return false;
     }
-    let host = env::var("HOST").expect("HOST");
     let profile = env::var("PROFILE").unwrap_or_default();
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let (compiler, archiver) = toolchain(&host);
+    let (compiler, archiver) = if native_linux { ("gcc", "ar") } else { toolchain(&host) };
     let mut objects = Vec::new();
     for source in native.sources {
         let object = out.join(object_name(source));

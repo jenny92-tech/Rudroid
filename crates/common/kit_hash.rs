@@ -115,8 +115,13 @@ fn walk_dir(root: &Path, dir: &Path, walk: &mut WorkspaceWalk) -> std::io::Resul
         let name = name.to_string_lossy();
         if file_type.is_dir() {
             // Never descend into build output or repository internals.
-            // The independently built NS project has its own source identity.
-            if name == "target" || name == ".git" || entry.path() == root.join("project/nxloader") {
+            if entry.path() == root.join("project/nxloader") {
+                // Only the shared SDL query enters the Unity kit. NX build output,
+                // vendor trees and game adapters have their own Release identity.
+                walk_dir(root, &entry.path().join("dm/linux/sdl_wayland"), walk)?;
+                continue;
+            }
+            if name == "target" || name == ".git" {
                 continue;
             }
             walk_dir(root, &dir.join(&*name), walk)?;

@@ -2,7 +2,7 @@
 // OUTPUT: Real Wayland Vulkan surfaces without requiring WSI in the Mali ICD.
 // POS:    Keeps SDL ownership and pins the selected native library until exit.
 #include "window_vulkan.h"
-#include <SDL2/SDL_syswm.h>
+#include "sdl_wayland/window.h"
 #include <SDL2/SDL_vulkan.h>
 #include <vulkan/vulkan_wayland.h>
 #include <dlfcn.h>
@@ -36,13 +36,8 @@ int dm_linux_vulkan_bind_window(SDL_Window *window) {
     }
     if (snprintf(library_path, sizeof library_path, "%s/libVkLayer_window_system_integration.so", canonical)
         >= (int)sizeof library_path) { SDL_SetError("Private Wayland WSI path too long"); return 0; }
-    SDL_SysWMinfo native;
-    memset(&native, 0, sizeof native);
-    SDL_VERSION(&native.version);
-    if (!SDL_GetWindowWMInfo(window, &native)) return 0;
-    if (native.subsystem != SDL_SYSWM_WAYLAND || !native.info.wl.display || !native.info.wl.surface) {
-        SDL_SetError("Private WSI requires a live SDL Wayland window"); return 0;
-    }
+    struct rudroid_wayland_window native;
+    if (!rudroid_sdl_wayland_window(window, &native)) return 0;
     /* These settings affect this process only. The firmware ICD stays selected;
      * its headless-only implicit WSI must not wrap the private Wayland layer. */
     if (setenv("DISABLE_WSI_LAYER", "1", 1) || setenv("VK_LAYER_PATH", canonical, 1)) {
@@ -53,8 +48,8 @@ int dm_linux_vulkan_bind_window(SDL_Window *window) {
     /* Vulkan retains the layer's entry points; never unload it during guest work.
      * Snapshot the native handles on SDL's creator thread, not in render workers. */
     bound_window = window;
-    wayland_display = native.info.wl.display;
-    wayland_surface = native.info.wl.surface;
+    wayland_display = native.display;
+    wayland_surface = native.surface;
     pixel_size = (void (*)(SDL_Window *, int *, int *))dlsym(RTLD_DEFAULT, "SDL_GetWindowSizeInPixels");
     if (!pixel_size) { SDL_SetError("Private WSI requires SDL_GetWindowSizeInPixels (SDL 2.26+)"); return 0; }
     dm_linux_vulkan_refresh_drawable_size(window);

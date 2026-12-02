@@ -109,24 +109,21 @@ pub(crate) fn pixel_extent(window: &sdl2::video::Window) -> Result<(i32, i32), S
 
 impl NativeWindow {
     pub(crate) fn from_window(window: &sdl2::video::Window) -> Result<Self, String> {
-        // SAFETY: SDL SysWMinfo requests the version of these compiled bindings,
-        // as SDL_VERSION requires, not a newer runtime's possibly larger ABI.
-        // Only the checked Wayland union member is read; SDL owns its objects.
-        unsafe {
-            let mut info: sdl2::sys::SDL_SysWMinfo = std::mem::zeroed();
-            info.version = sdl2::sys::SDL_version {
-                major: sdl2::sys::SDL_MAJOR_VERSION as u8,
-                minor: sdl2::sys::SDL_MINOR_VERSION as u8,
-                patch: sdl2::sys::SDL_PATCHLEVEL as u8,
-            };
-            if sdl2::sys::SDL_GetWindowWMInfo(window.raw(), &mut info) != sdl2::sys::SDL_bool::SDL_TRUE
-                || info.subsystem != sdl2::sys::SDL_SYSWM_TYPE::SDL_SYSWM_WAYLAND {
-                return Err(format!("Vulkan requires a live Wayland window: {}", sdl2::get_error()));
-            }
-            let wl = info.info.wl;
-            if wl.display.is_null() || wl.surface.is_null() { return Err("SDL returned no Wayland display/surface".into()); }
-            Ok(Self { display: wl.display as usize, surface: wl.surface as usize })
+        #[repr(C)]
+        struct WaylandWindow {
+            display: *mut std::ffi::c_void,
+            surface: *mut std::ffi::c_void,
         }
+        extern "C" {
+            fn rudroid_sdl_wayland_window(window: *mut sdl2::sys::SDL_Window, out: *mut WaylandWindow) -> i32;
+        }
+        let mut pair = WaylandWindow { display: std::ptr::null_mut(), surface: std::ptr::null_mut() };
+        // SAFETY: creator-thread window and writable pointer pair matching window.h.
+        // The enclosing SDL session keeps the borrowed display/surface live.
+        if unsafe { rudroid_sdl_wayland_window(window.raw(), &mut pair) } == 0 {
+            return Err(format!("Vulkan requires a live Wayland window: {}", sdl2::get_error()));
+        }
+        Ok(Self { display: pair.display as usize, surface: pair.surface as usize })
     }
 
     pub(crate) fn inspect(window: &sdl2::video::Window) -> Result<(Self, Observed), String> {

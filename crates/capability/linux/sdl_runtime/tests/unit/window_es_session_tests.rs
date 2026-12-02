@@ -431,6 +431,14 @@ fn requested_es_context_is_actually_granted_es_and_drawing_verifies() {
         // Same owning test thread: a rejected backend must leave no SDL window/context,
         // and the original path must still initialize immediately afterwards.
         if !is_wayland {
+            #[cfg(feature = "vulkan")]
+            {
+                let sdl = sdl2::init().unwrap();
+                let video = sdl.video().unwrap();
+                let window = video.window("Wayland query", 64, 64).hidden().build().unwrap();
+                assert!(matches!(crate::vulkan::NativeWindow::from_window(&window),
+                    Err(message) if message.contains("live Wayland window")));
+            }
             let rejected = create_session_native_buffer(64, 64, 3, 2);
             assert!(matches!(rejected, Err(SdlError::Window(ref message)) if message.contains("requires Wayland")));
         }

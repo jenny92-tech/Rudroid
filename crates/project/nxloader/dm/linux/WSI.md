@@ -4,6 +4,10 @@ The optional `VK_LAYER_RUDROID_wayland` component is maintained by Rudroid. D2R 
 
 ## Implementation boundary
 
+Both loaders compile the [MIT SDL window query](sdl_wayland/window.c). On the SDL creator thread it uses the compiled SDL2 header version, checks the WM subsystem and publishes both borrowed Wayland pointers together. Failure leaves the output untouched and returns the SDL error. The query holds no state. The NS Make build includes it directly and the Unity Vulkan capability uses the workspace native-build tool. Both Release source identities cover it.
+
+Unity owns its Android surface bridge, temporary Vulkan preflight instance and lifetime through the SDL session. NX owns the NVN renderer and binds the private layer only when `DM_WAYLAND_WSI_DIR` selects it. Without that selection it uses SDL's Vulkan extensions and surface API. The shared query does not load a layer, choose a driver or substitute a different renderer after an explicit selection fails.
+
 The examined C197 library has SHA256 `2b0084f9cf6f17d142d5c75b4900e82a30cafb1b7cfa75515024cb974025c58c`. Its WSI implementation is C++; Rust supplies a separate GBM allocator.
 
 The loader negotiation export installs the layer's instance/device procedure callbacks. The instance callback resolves the internal Wayland `CreateWaylandSurfaceKHR` implementation when the relevant extensions are enabled. Hidden visibility means this function need not appear as a global dynamic export.
