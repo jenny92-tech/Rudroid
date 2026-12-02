@@ -16,6 +16,9 @@ import tarfile
 import tempfile
 import urllib.request
 
+from linux_abi import require_gnu_libc
+from wsi_bundle import wsi_files
+
 SOURCES = {
     "wsi": ("ginkage/vulkan-wsi-layer", "8b18c35cb323e39b50776bd8ca8b1dbc7353f373",
             "7cdba92c919aed35b614e13ac97508bbb00d26d48665256e826bbc9691511a83"),
@@ -261,12 +264,7 @@ def prepare(cache, offline=False):
 
 def package(runtime, max_glibc):
     no_link_ancestors(runtime)
-    library = runtime / "libVkLayer_window_system_integration.so"
-    layer_json = runtime / "VkLayer_window_system_integration.json"
-    no_link_ancestors(library)
-    no_link_ancestors(layer_json)
-    if not library.is_file() or not layer_json.is_file():
-        raise ValueError("Vulkan WSI runtime output is incomplete")
+    _, library = wsi_files(runtime)
     audit_path = runtime / "linux-abi.json"
     subprocess.run(
         [
@@ -283,9 +281,7 @@ def package(runtime, max_glibc):
     )
     requirements = json.loads(audit_path.read_text())
     member = next(iter(requirements["members"].values()))
-    needed = member.get("needed", [])
-    if "libc.so.6" not in needed or any(n in needed for n in ("libc.so", "liblog.so")):
-        raise ValueError("Vulkan WSI layer must link Linux GNU libc, not Android Bionic")
+    require_gnu_libc(member)
     minimum = member.get("glibc_max_required") or "none"
     manifest = {
         "purpose": "optional ARM64 glibc Wayland Vulkan WSI layer",

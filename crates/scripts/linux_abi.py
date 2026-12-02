@@ -206,6 +206,12 @@ def audit_file(path: Path, maximum: str = DEFAULT_GLIBC_MAX) -> dict:
         raise AbiError(f"{path.name}: {error}") from error
 
 
+def require_gnu_libc(member: dict) -> None:
+    needed = member["needed"]
+    if "libc.so.6" not in needed or any(name in needed for name in ("libc.so", "liblog.so")):
+        raise AbiError("Vulkan WSI layer must link Linux GNU libc, not Android Bionic")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--dir", type=Path, help="deployed kit directory")

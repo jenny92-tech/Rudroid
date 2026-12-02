@@ -19,6 +19,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parents[2] / "scripts"))
+from linux_abi import audit_file, require_gnu_libc
 from wsi_bundle import wsi_files
 from wine_catalog import digest
 from wine_package import PACKAGE_MANIFEST, runtime_package_manifest
@@ -125,6 +126,8 @@ def verified_wsi(directory, sources):
     manifest, library = wsi_files(directory)
     if digest(manifest) != sources["wsi_manifest_sha256"] or digest(library) != record["baseline_binary_sha256"]:
         raise ValueError("WSI 构建输入校验失败")
+    # The pinned Wine layer imports pthread_cond_clockwait at GLIBC_2.30.
+    require_gnu_libc(audit_file(library, maximum="2.30"))
     return manifest, library, record
 
 
