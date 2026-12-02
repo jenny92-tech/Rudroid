@@ -98,11 +98,13 @@ HOST_HEADERS = alias_backing.h alias_private_pools.h module_mapping.h thread_pau
 $(OUT)/d2r-linux-host-probe: $(HOST_SRC) $(HOST_HEADERS) thread_slots.h ../host/dm.h ../host/hle.h Makefile | $(OUT)
 	$(CC) $(GAME_CPPFLAGS) -O2 -g -std=gnu11 -Wall -Wextra -Werror -Wno-format -Wno-unused-function -D_GNU_SOURCE -DDM_LINUX_HOST -DTARGET_OS_IPHONE=0 -ffixed-x18 -fno-omit-frame-pointer -o "$@" $(HOST_SRC) -pthread -ldl -lm
 
-GFX_SRC = front_sdl.c keyboard_sdl.c exit_menu.c status_hud.c sdl_wayland/window.c window_vulkan.c audio_sdl.c memory_guard.c snapshot_store.c platform_clock.c wait_trace.c ../host/hle_audio.c ../host/hle_swkbd.c ../android/diagnostics.c ../android/nvn_translation_queue.c \
+SDL_WAYLAND = ../../../../capability/linux/sdl_wayland
+override CPPFLAGS += -I$(SDL_WAYLAND)/..
+GFX_SRC = front_sdl.c keyboard_sdl.c exit_menu.c status_hud.c $(SDL_WAYLAND)/window.c window_vulkan.c audio_sdl.c memory_guard.c snapshot_store.c platform_clock.c wait_trace.c ../host/hle_audio.c ../host/hle_swkbd.c ../android/diagnostics.c ../android/nvn_translation_queue.c \
 	../gfx/hle_vi.c ../gfx/nvn/hle_nvn.c ../gfx/nvn/nvn_entry.S ../gfx/nvn/nvn_thunks.S \
 	../gfx/nvn/nvn_tex.c ../gfx/nvn/nvn_dirty.c ../gfx/nvn/nvn_vk.c \
 	../gfx/tex/nvn_deswizzle.c ../gfx/tex/nvn_bcdec.c
-GFX_HEADERS = sdl_wayland/window.h guest_heap_probe.inc $(wildcard ../gfx/nvn/*.h ../gfx/nvn/*.inc ../gfx/nvn/include/*.h ../android/nvn_*.h) audio_sdl.h memory_guard.h snapshot_store.h input_control.h keyboard_sdl.h keyboard_model.h auto_classic_input.h auto_classic_panel.h scale3d.h legacy_graphics.h native_hd.h native_hd_policy.h native_hd_94012.h native_hd_gate.h ../android/audio_aaudio.h ../android/audio_aaudio.inc
+GFX_HEADERS = $(SDL_WAYLAND)/window.h guest_heap_probe.inc $(wildcard ../gfx/nvn/*.h ../gfx/nvn/*.inc ../gfx/nvn/include/*.h ../android/nvn_*.h) audio_sdl.h memory_guard.h snapshot_store.h input_control.h keyboard_sdl.h keyboard_model.h auto_classic_input.h auto_classic_panel.h scale3d.h legacy_graphics.h native_hd.h native_hd_policy.h native_hd_94012.h native_hd_gate.h ../android/audio_aaudio.h ../android/audio_aaudio.inc
 GFX_HEADERS += ../third_party/bcdec/bcdec.h runtime_build.h build_revision.py runtime_identity.py display_size.h wait_trace.h cpu_pool_trim.h cpu_pool_trim.inc status_hud.h exit_menu.h exit_menu_glyphs.h
 GFX_HEADERS += $(HOST_HEADERS) ../android/nvn_platform_present.inc ../android/render_scale.h ../android/scale3d_android.inc
 $(OUT)/astc-native-probe: $(HOST_SRC) $(GFX_SRC) $(GFX_HEADERS) tests/astc_native.c | $(OUT)
@@ -126,7 +128,7 @@ $(OUT)/d2r-linux $(OUT)/d2r-linux-novideo: $(HOST_SRC) $(HOST_HEADERS) $(GFX_SRC
 	$(CC) $(CPPFLAGS) $(GAME_CPPFLAGS) $(RUNTIME_OPTFLAGS) -DNDEBUG -DDM_LINUX_PRODUCTION_BUILD -DDM_LINUX_SOURCE_REVISION=\"$(RUNTIME_SOURCE_REVISION)\" -DDM_LINUX_RUNTIME_KIND=\"$(RUNTIME_KIND)\" -Wl,--strip-all -std=gnu11 -Wall -Wextra -Werror -Wno-format -Wno-unused-function -Wno-misleading-indentation -D_GNU_SOURCE -DDM_LINUX_HOST -DDM_LINUX_GFX -DTARGET_OS_IPHONE=0 -ffixed-x18 -fno-omit-frame-pointer -I../host -I../android -I../gfx/nvn -I../gfx/nvn/include -o "$@" $(HOST_SRC) $(GFX_SRC) $(MOVIE_SRC) $(SDL2_LIBS) $(ZLIB_LIBS) -pthread -ldl -lm
 
 # Explicit experimental binary. The production Vulkan targets above are unchanged.
-GLES_SRC = $(filter-out sdl_wayland/window.c window_vulkan.c ../gfx/nvn/nvn_vk.c,$(GFX_SRC)) window_gles.c ../gfx/nvn/nvn_gl.c
+GLES_SRC = $(filter-out $(SDL_WAYLAND)/window.c window_vulkan.c ../gfx/nvn/nvn_vk.c,$(GFX_SRC)) window_gles.c ../gfx/nvn/nvn_gl.c
 GLES_HEADERS = window_gles.h $(wildcard ../gfx/nvn/nvn_gl*.inc)
 
 $(OUT)/gles-cpu-texture-probe: $(HOST_SRC) $(GLES_SRC) $(GFX_HEADERS) $(GLES_HEADERS) tests/gles_cpu_texture_device.c | $(OUT)

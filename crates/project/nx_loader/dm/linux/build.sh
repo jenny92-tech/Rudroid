@@ -12,9 +12,10 @@ mkdir -p "$root/dm/linux/out"
 if [ "${1:-}" = --host-only ]; then
   docker run --rm --pull=never --name d2r-linux-build --platform linux/amd64 \
     --cpus 2 --memory 4g --read-only --tmpfs /tmp:rw,nosuid,size=512m \
-    --mount "type=bind,src=$root,dst=/src,readonly" \
+    --mount "type=bind,src=$root,dst=/crates/project/nx_loader,readonly" \
     --mount "type=bind,src=$root/dm/linux/out,dst=/out" \
-    --workdir /src/dm/linux "$image" \
+    --mount "type=bind,src=$root/../../capability/linux/sdl_wayland,dst=/crates/capability/linux/sdl_wayland,readonly" \
+    --workdir /crates/project/nx_loader/dm/linux "$image" \
     make --always-make --jobs=2 OUT=/out "GAME_BUILD=$game_build" /out/d2r-linux-host-probe
   exit
 fi
@@ -32,9 +33,10 @@ if [ "${targets[0]}" = all ] && [ ! -f "$root/dm/linux/out/target-libs/libvulkan
 fi
 docker run --rm --pull=never --name d2r-linux-build --platform linux/amd64 \
   --cpus 2 --memory 4g --read-only --tmpfs /tmp:rw,nosuid,size=512m \
-  --mount "type=bind,src=$root,dst=/src,readonly" \
+  --mount "type=bind,src=$root,dst=/crates/project/nx_loader,readonly" \
   --mount "type=bind,src=$root/dm/linux/out,dst=/out" \
   --mount "type=bind,src=$headers,dst=/vulkan-headers,readonly" \
-  --workdir /src/dm/linux "$image" \
+  --mount "type=bind,src=$root/../../capability/linux/sdl_wayland,dst=/crates/capability/linux/sdl_wayland,readonly" \
+    --workdir /crates/project/nx_loader/dm/linux "$image" \
   make --always-make --jobs=2 OUT=/out "GAME_BUILD=$game_build" CPPFLAGS=-I/vulkan-headers \
   'LDLIBS=/out/target-libs/libvulkan.so.1 -lm' "${targets[@]}"

@@ -27,10 +27,11 @@ def build(backend='vulkan'):
     command=['docker','run','--pull','never','--rm','--platform','linux/amd64','--network','none',
              '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--cpus','2','--memory','4g',
              '--tmpfs','/tmp:rw,nosuid,size=128m',
-             '--mount',f'type=bind,source={root},target=/src,readonly',
+             '--mount',f'type=bind,source={root},target=/crates/project/nx_loader,readonly',
              '--mount',f'type=bind,source={output},target=/out',
              '--mount',f'type=bind,source={headers},target=/vk,readonly',
-             '--workdir','/src/dm/linux',image,'make','--jobs=2',
+             '--mount',f'type=bind,source={root.parents[1]}/capability/linux/sdl_wayland,target=/crates/capability/linux/sdl_wayland,readonly',
+             '--workdir','/crates/project/nx_loader/dm/linux',image,'make','--jobs=2',
              *([] if unchanged else ['-B']),'-f','soulknight_ns/Makefile','OUT=/out','CPPFLAGS=-I/vk',
              'CC=aarch64-linux-gnu-gcc',f'SOUL_RENDERER={backend}','/out/'+name]
     with (output/'build.log').open('w') as log:subprocess.run(command,stdout=log,stderr=subprocess.STDOUT,check=True)

@@ -18,9 +18,14 @@ def source_revision():
                 if path.is_symlink(): raise ValueError('linked runtime source input')
                 files.append(path)
     files.append(ROOT/'dm/third_party/bcdec/bcdec.h')
+    crates = ROOT.parents[1]
+    shared = crates / 'capability/linux/sdl_wayland'
+    files.extend(shared / name for name in ('window.c', 'window.h'))
     digest=hashlib.sha256()
     for path in sorted(files):
-        name=path.relative_to(ROOT).as_posix().encode();data=path.read_bytes()
+        if path.is_symlink(): raise ValueError('linked runtime source input')
+        base = crates if path.parent == shared else ROOT
+        name=path.relative_to(base).as_posix().encode();data=path.read_bytes()
         digest.update(len(name).to_bytes(4,'little'));digest.update(name)
         digest.update(len(data).to_bytes(8,'little'));digest.update(data)
     return digest.hexdigest()
