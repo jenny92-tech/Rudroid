@@ -2,7 +2,7 @@
 
 The native build needs an ARM64 GNU/Linux compiler/sysroot, SDL2 and zlib development libraries, Vulkan headers, Make and Python 3. Game files are not needed to compile the runtime.
 
-From the Rudroid root, first run `cd nxload`. These Make targets use the NX builder independently of the Unity Cargo workspace.
+From the Rudroid root, first run `cd nxloader`. These Make targets use the NX builder independently of the Unity Cargo workspace.
 
 ## Existing cross-build environment
 

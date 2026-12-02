@@ -1,4 +1,4 @@
-# nxload
+# nxloader
 
 ARM64 Linux compatibility runtime and offline preparation tools for a player's own D2R Switch files. Start in `dm/linux/`; shared host, graphics, Android service helpers and shader translation remain in their original directories.
 
@@ -16,7 +16,7 @@ ARM64 Linux compatibility runtime and offline preparation tools for a player's o
 
 Read [build instructions](dm/linux/BUILD.md) before compiling. Reuse an existing toolchain or the documented existing container; do not install toolchains, pull new images or change the system driver as a side effect of a routine check. Keep native build inputs unchanged during compilation.
 
-Run synthetic tests from the nxload directory with `python3 -B -m unittest discover -s dm/linux/tests -p 'test_*.py'`. Hardware and original-game acceptance is separate; a source review does not authorize starting or deploying a game.
+Run synthetic tests from the nxloader directory with `python3 -B -m unittest discover -s dm/linux/tests -p 'test_*.py'`. Hardware and original-game acceptance is separate; a source review does not authorize starting or deploying a game.
 
 ## Workspace lifecycle
 

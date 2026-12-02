@@ -1,4 +1,4 @@
-# nxload migration verification · 2026-12-02
+# nxloader migration verification · 2026-12-02
 
 Rudroid base `07ed8908250376ca5bce5ab4e57122c79c6a578e`. The local review branch is `migration/nxload`. The imported public snapshot, public follow-up and local candidates are separate commits, followed by project routing and build changes. The [origin record](SOURCE-ORIGINS.md) identifies the source commits and license boundaries. The original checkout remains at the public tip with its nine tracked edits and five untracked source/fixture files.
 
@@ -23,7 +23,7 @@ D2R embedded source revision `b164b7477ff212b7e88645bc67ab5806a4d2555f236f64fbb5
 
 - The synthetic Linux Python suite passed 301 tests using the existing preparation environment and astcenc. The separate Soul Knight identity suite passed 7.
 - Launcher Pack's current working tree passed all 9 D2R package tests and all 37 Soul Knight export/menu/launch tests. The latter initially lacked its macOS test helper at the expected target path. The helper was built from that Pack checkout with Cargo locked and offline into an isolated target directory, and supplied to the fixture at its HOST_HELPER binding. The on-device integration below used Pack's ordinary Release helper.
-- Use the nxload directory as the implementation root for Launcher Pack's Soul Knight package.py `--implementation` option. Existing player-facing filenames, title IDs, profile paths and install schemas continue to belong to their original launchers.
+- Use the nxloader directory as the implementation root for Launcher Pack's Soul Knight package.py `--implementation` option. Existing player-facing filenames, title IDs, profile paths and install schemas continue to belong to their original launchers.
 
 ## MiniLoong RK3566 / 4 GiB
 
@@ -38,3 +38,7 @@ LoongOS 1.4.0.52, Linux 5.10.209, Mali-G52 g13p0, system Wayland, 960×720. All 
 | GPU fixtures | Compressed upload passed 351 checks and texture lifetime passed 2,067. Uniform snapshot passed with both settings, including actual fence ownership, overlapping data, GPU writes and final readback. |
 
 Hardware observations here cover preflight and synthetic CPU/GPU execution. Gameplay, firmware menu interaction, audio, progress/save round trips, real-input offline preparation and TrimUI/A523 gameplay were not revalidated. Historical title observations retain their original device and build scope. No production kit or private game package was installed or published.
+
+## Directory rename verification
+
+After the rename to `nxloader/`, the D2R 94012 build and both Soul Knight backends were rebuilt through their documented entries. All five ELF hashes matched the table above. The D2R runtime/preparer package passed verification of all 443 file hashes against its manifest. Launcher Pack's Soul Knight private package entry accepted both runtimes from the renamed implementation root and rejected an intentionally incomplete shader bank. No private installation was assembled. The Linux suite (301 tests), Soul Knight identity suite (7) and Launcher Pack D2R package suite (9) passed. The device checks above predate the rename.

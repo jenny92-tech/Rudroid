@@ -22,7 +22,7 @@ Rudroid 的可执行入口分三类，**先查本表再动手**；禁止为同�
 
 | 入口 | 用途 | 不要做的事 |
 |---|---|---|
-| `nxload/dm/linux/build.sh`、`soulknight_ns/build.py` | NS 两标题的独立 Make 入口，离线准备与验收见 [nxload](../nxload/README.zh-CN.md) | 复用既有 bogo-builder 镜像 |
+| [`build.sh`](../nxloader/dm/linux/build.sh)、[`soulknight_ns/build.py`](../nxloader/dm/linux/soulknight_ns/build.py)、[`package_runtime.py`](../nxloader/dm/linux/package_runtime.py) | NS 两标题的独立 Make 构建与 D2R 运行时打包，离线准备与验收见 [nxloader](../nxloader/README.zh-CN.md) | 复用既有 bogo-builder 镜像 |
 | `bash crates/scripts/docker-rust.sh {build\|test\|check} …` | 唯一 Docker 内 Rust 构建/检查/测试 | 不用本机随意 cargo、不另建镜像/容器/volume、不全局 prune |
 | `crates/scripts/rudroid-rust-gles.Dockerfile` | 固定镜像配方（维护者授权后偶发重建） | 不改配方冒充日常入口 |
 | `crates/scripts/build-kit.sh` | 由 docker 入口调用；写入 `RUDROID_KIT_FEATURES` 指纹 | 不绕过 docker-rust 直接当日常入口 |
