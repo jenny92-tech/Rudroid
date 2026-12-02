@@ -35,7 +35,7 @@ SPECS = {
 }
 
 
-def component_archive(name, kind, provides, sources, output, provenance):
+def component_archive(name, kind, provides, sources, output, provenance, modes=None):
     members = {}
     for source, destination in sources:
         source = Path(source)
@@ -55,7 +55,7 @@ def component_archive(name, kind, provides, sources, output, provenance):
     notice_name = "notices/" + name + ".json"
     temporary = output / (name + ".tar.gz")
     unpacked_bytes = len(notice)
-    with temporary.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed, tarfile.open(fileobj=compressed, mode="w|") as archive:
+    with temporary.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as compressed, tarfile.open(fileobj=compressed, mode="w|") as archive:
         for target, source in sorted(members.items()):
             entry = tarfile.TarInfo(target)
             if source.is_symlink():
@@ -68,6 +68,8 @@ def component_archive(name, kind, provides, sources, output, provenance):
             else:
                 entry.size = source.stat().st_size
                 entry.mode = 0o755 if source.stat().st_mode & 0o111 else 0o644
+                if modes and target in modes:
+                    entry.mode = modes[target]
                 unpacked_bytes += entry.size
                 with source.open("rb") as stream:
                     archive.addfile(entry, stream)
@@ -115,6 +117,29 @@ def extract_source(archive_path, directory):
                 target.chmod(0o755 if member.mode & 0o111 else 0o644)
 
 
+def verified_wsi(directory, sources):
+    record = next(item for item in sources["components"] if item["name"] == "vulkan-wsi-layer")
+    for path, checksum in [("patch_file", "patch_sha256"), ("startup_patch", "startup_patch_sha256")]:
+        if digest(ROOT.parent / record[path]) != record[checksum]:
+            raise ValueError("WSI patch checksum mismatch")
+    manifest, library = wsi_files(directory)
+    if digest(manifest) != sources["wsi_manifest_sha256"] or digest(library) != record["baseline_binary_sha256"]:
+        raise ValueError("WSI 构建输入校验失败")
+    return manifest, library, record
+
+
+def build_wsi(verified, output):
+    manifest, library, record = verified
+    name = "vulkan-wsi"
+    kind, provides, mapping = SPECS[name]
+    # The catalog identifies the tar stream including the installed file modes.
+    # Pack's archival copy of the ELF is checked into Git without an executable bit.
+    elf, descriptor = mapping["wsi-library"], mapping["wsi-manifest"]
+    output.mkdir(parents=True, exist_ok=True)
+    return component_archive(name, kind, provides, [(library, elf), (manifest, descriptor)],
+                             output, [record], modes={elf: 0o755, descriptor: 0o644})
+
+
 def build(inputs, output, catalog, base_url=""):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -124,9 +149,8 @@ def build(inputs, output, catalog, base_url=""):
     provenance = sources["components"]
     by_name = {item["name"]: item for item in provenance}
     for item in provenance:
-        for field, checksum in [("source", "source_sha256"), ("patch_file", "patch_sha256"), ("startup_patch", "startup_patch_sha256")]:
-            if checksum in item and digest(ROOT.parent / item[field]) != item[checksum]:
-                raise ValueError("源码与运行组件记录不一致：" + item[field])
+        if "source_sha256" in item and digest(ROOT.parent / item["source"]) != item["source_sha256"]:
+            raise ValueError("源码与运行组件记录不一致：" + item["source"])
     # Verify pinned source archives and locally built binaries before packaging.
     for key, name in [("box64", "box64"), ("wine-close", "wine-close"), ("wine-borderless", "wine-borderless")]:
         if digest(inputs[key]) != by_name[name]["baseline_binary_sha256"]:
@@ -134,11 +158,7 @@ def build(inputs, output, catalog, base_url=""):
     for key, name in [("wine-source", "wine"), ("x86-source", "box64-x86-libs"), ("xkb-source", "libxkbregistry0"), ("sarek-source", "dxvk-sarek")]:
         if digest(inputs[key]) != by_name[name]["sha256"]:
             raise ValueError("上游包校验失败：" + key)
-    manifest, library = wsi_files(inputs["wsi"])
-    if digest(manifest) != sources["wsi_manifest_sha256"]:
-        raise ValueError("WSI 清单与固定的 Wine 构建输入不一致")
-    if digest(library) != by_name["vulkan-wsi-layer"]["baseline_binary_sha256"]:
-        raise ValueError("WSI 构建输入校验失败")
+    wsi = verified_wsi(inputs["wsi"], sources)
     driver = by_name["wine"]["handheld_driver"]
     if digest(inputs["wine-wayland"]) != driver["sha256"]:
         raise ValueError("掌机 Wine 驱动构建输入校验失败")
@@ -178,15 +198,16 @@ def build(inputs, output, catalog, base_url=""):
         raise ValueError("Debian 归档缺少数据")
     inputs["xkbregistry"] = str(native / "usr/lib/aarch64-linux-gnu")
     inputs["xkb-license"] = str(native / "usr/share/doc/libxkbregistry0/copyright")
-    inputs["wsi-library"] = str(library)
-    inputs["wsi-manifest"] = str(manifest)
     result = {}
     for name, (kind, provides, mapping) in SPECS.items():
-        source_names = {"box64": ["box64"], "wine": ["wine"], "x86-libs": ["box64-x86-libs"],
-                        "xkbregistry": ["libxkbregistry0"], "wine-tools": ["wine-close", "wine-borderless"],
-                        "vulkan-wsi": ["vulkan-wsi-layer"], "dxvk-sarek": ["dxvk-sarek"]}[name]
-        result[name] = component_archive(name, kind, provides, [(inputs[key], target) for key, target in mapping.items()], output,
-                                         [by_name[key] for key in source_names])
+        if name == "vulkan-wsi":
+            result[name] = build_wsi(wsi, output)
+        else:
+            source_names = {"box64": ["box64"], "wine": ["wine"], "x86-libs": ["box64-x86-libs"],
+                            "xkbregistry": ["libxkbregistry0"], "wine-tools": ["wine-close", "wine-borderless"],
+                            "dxvk-sarek": ["dxvk-sarek"]}[name]
+            result[name] = component_archive(name, kind, provides, [(inputs[key], target) for key, target in mapping.items()], output,
+                                             [by_name[key] for key in source_names])
         if name in {"wine-tools", "dxvk-sarek"}:
             result[name]["requires"] = ["wine"]
         if name == "dxvk-sarek":
@@ -220,12 +241,21 @@ def offline_pack(directory, catalog, destination, root=ROOT):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--inputs", required=True, type=Path)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--inputs", type=Path)
+    inputs.add_argument("--wsi", type=Path, help="Build the pinned Wine WSI component alone")
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--catalog", default=ROOT / "components/catalog.json", type=Path)
+    parser.add_argument("--catalog", type=Path)
     parser.add_argument("--base-url", default="")
     parser.add_argument("--offline-zip", type=Path)
     args = parser.parse_args()
+    if args.wsi:
+        if args.base_url or args.catalog or args.offline_zip:
+            parser.error("--wsi emits a single component archive; catalog and release options require --inputs")
+        sources = json.loads((ROOT.parent / "runtime-sources.json").read_text())
+        print(json.dumps(build_wsi(verified_wsi(args.wsi, sources), args.output), ensure_ascii=False))
+        return
+    args.catalog = args.catalog or ROOT / "components/catalog.json"
     components = build(json.loads(args.inputs.read_text()), args.output, args.catalog, args.base_url)
     if args.offline_zip:
         offline_pack(args.output, args.catalog, args.offline_zip)

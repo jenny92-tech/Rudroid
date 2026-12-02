@@ -8,9 +8,12 @@ Python 3.10+ is required for host tools. Run from this directory:
 
 ```sh
 python3 -m unittest discover -s tests
+python3 src/scripts/build-runtime.py --wsi "$WSI_BUNDLE" --output "$COMPONENT_OUT"
 python3 src/scripts/build-bootstrap.py --inputs "$BOOTSTRAP_INPUTS" --image "$SQUASHFS_IMAGE_ID" --output "$BOOTSTRAP_OUT"
 python3 src/scripts/build-runtime.py --inputs "$COMPONENT_INPUTS" --output "$COMPONENT_OUT" --catalog "$COMPONENT_OUT/catalog.json" --offline-zip "$OFFLINE_ZIP"
 ```
+
+The stand-alone `--wsi` build uses the same checks and archive writer as the full component builder. It emits a content-addressed tarball without updating the catalog. Set `WSI_BUNDLE` to the Wine WSI archive directory described below.
 
 Both input files are JSON objects mapping names to explicit local paths. The bootstrap requires the six inputs in [bootstrap-sources.json](bootstrap-sources.json) and a local Docker image ID containing mksquashfs. The runtime requires box64, wine-close, wine-borderless, wine-source, wine-wayland, x86-source, xkb-source, sarek-source, wsi and a writable source-cache. Source archives, built binaries and patches have pinned hashes in [runtime-sources.json](runtime-sources.json). The wsi input is the verified Wine library/manifest pair, also archived in Launcher Pack’s `_kit/compat/vulkan-wsi-arm64-wayland`. Native component build details are in [the build record](src/runtime-patches/BUILD.md). Use fresh output and cache directories. Give the resulting bootstrap directory to Pack via `WINE_BOOTSTRAP_DIR`; install the offline component ZIP separately.
 

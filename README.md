@@ -10,8 +10,6 @@ The [Je-Wine project](crates/project/jewine/README.md) supplies Launcher Pack’
 
 The independent [nx_loader project](crates/project/nx_loader/README.md) hosts the ARM64 Linux NS runtime and offline preparation for D2R and Soul Knight NS. It uses Make and its [own license](crates/project/nx_loader/LICENSE).
 
-The planned Wine subproject is named `jewine`. Its current implementation lives in [Launcher Pack’s Wine port](https://github.com/jenny92-tech/portmaster-launcher-pack/tree/HEAD/ports/wine-loongos).
-
 The Unity implementation lives in [crates/](crates/AGENTS.md). Bogodroid is the separate
 [knowledge base](https://github.com/jenny92-tech/Bogodroid); historical C++ behavior
 references remain in its Git history rather than a sibling source tree.
