@@ -63,3 +63,5 @@ revoke GPL permissions already granted for those earlier copies. Third-party
 copyrights and licenses are preserved; this is not a GPL-plus-noncommercial grant.
 
 Je-Wine under crates/project/wine_loader/ retains its Launcher Pack CC BY-NC-SA 4.0 license and upstream component terms. The shared crates/scripts/wsi_bundle.py check derived from nx_loader is MIT; see crates/project/nx_loader/LICENSE.
+
+The handheld_lab project derives its controller, POSIX probe and Linux helpers from jenny92-tech/portmaster-launcher-pack (handheld-lab). It retains CC BY-NC-SA 4.0 under crates/project/handheld_lab/LICENSE.

@@ -1,0 +1,8 @@
+#!/bin/sh
+# INPUT:  POSIX sh、Python 3 与同目录 game_io.py
+# OUTPUT: devtools 命令行入口
+# POS:    为通用掌机控制器提供稳定的无扩展名启动命令
+set -eu
+
+component_root=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+exec python3 "$component_root/game_io.py" "$@"

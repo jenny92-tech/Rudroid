@@ -61,6 +61,7 @@ Rudroid 的可执行入口分三类，**先查本表再动手**；禁止为同�
 
 | 入口 | 用途 |
 |---|---|
+| [handheld_lab/devtools](../crates/project/handheld_lab/README.md) | 已授权设备的测试手柄、显示探测、截图和 Pack 录屏后端 |
 | `rudroid-unity-loader` / 掌机名 `unityloader` | 正式启动；`--check` 只验 kit 拓扑（+ 通用 config）；run 才跑引擎校验 |
 | `--graphics-features` | 查询运行库图形能力 token（不启动游戏） |
 | `--probe-vulkan` | 有界原生 Vulkan 预检（不加载游戏、不报游戏帧） |
