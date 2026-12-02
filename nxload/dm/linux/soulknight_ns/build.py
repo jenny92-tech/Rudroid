@@ -3,12 +3,12 @@
 # OUTPUT: Source-matched stripped ARM64 Linux Soul Knight runtime and receipt.
 # POS: Title build entry; does not acquire compilers, game files or drivers.
 from pathlib import Path
-import argparse,hashlib,json,struct,subprocess
+import argparse,hashlib,json,os,struct,subprocess
 from source_revision import source_revision
 from runtime_identity import production_identity
 
 root=Path(__file__).resolve().parents[3]
-headers=root/'dm/linux/out/toolchain/vulkan-headers'
+headers=Path(os.environ.get('D2R_VULKAN_HEADERS', root/'dm/linux/out/toolchain/vulkan-headers')).resolve()
 image='bogo-builder:dev'
 expected='sha256:f539f5cddea8a2fca41644cc981a0bcf6abb3a968ffdf943f568bbc2fed72984'
 

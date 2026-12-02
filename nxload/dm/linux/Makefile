@@ -164,5 +164,6 @@ $(OUT)/gles-shuffle-probe: tests/gles_shuffle_device.c | $(OUT)
 $(OUT)/gles-typed-buffer-probe: tests/gles_typed_buffer_device.c ../gfx/nvn/nvn_gl_buffer_sample.h | $(OUT)
 	$(CC) $(CFLAGS) -Wno-misleading-indentation -o "$@" "$<" -lEGL -lGLESv2
 
+$(OUT)/d2r-linux-gles-novideo: RUNTIME_KIND = gles-novideo
 $(OUT)/d2r-linux-gles-novideo: $(HOST_SRC) $(GLES_SRC) $(GFX_HEADERS) $(GLES_HEADERS) ../host/hle_movie.c Makefile | $(OUT)
 	$(CC) $(CPPFLAGS) $(GAME_CPPFLAGS) $(RUNTIME_OPTFLAGS) -DNDEBUG -DDM_LINUX_PRODUCTION_BUILD -DDM_LINUX_SOURCE_REVISION=\"$(RUNTIME_SOURCE_REVISION)\" -DDM_LINUX_RUNTIME_KIND=\"$(RUNTIME_KIND)\" -Wl,--strip-all -std=gnu11 -Wall -Wextra -Werror -Wno-format -Wno-unused-function -Wno-misleading-indentation -D_GNU_SOURCE -DDM_LINUX_HOST -DDM_LINUX_GFX -DDM_LINUX_GLES -DTARGET_OS_IPHONE=0 -ffixed-x18 -fno-omit-frame-pointer -I../host -I../android -I../gfx/nvn -I../gfx/nvn/include -o "$@" $(HOST_SRC) $(GLES_SRC) ../host/hle_movie.c $(SDL2_LIBS) $(ZLIB_LIBS) /usr/lib/aarch64-linux-gnu/libGLESv2.so -pthread -ldl -lm

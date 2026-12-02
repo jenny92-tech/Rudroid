@@ -1,10 +1,12 @@
-# NX Linux
+# nxload
 
 在 ARM64 Linux 上运行玩家自备的 Switch 版《暗黑破坏神 II：狱火重生》，并在电脑上准备配套资源。框架适配原程序的系统服务和 NVN 图形调用，不是通用 Switch 模拟器。
 
 English: [README.md](README.md)。
 
 元气骑士 NS 1.2.0 的独立标题服务、双后端构建和范围见 [标题说明](dm/linux/soulknight_ns/README.md)。
+
+以下命令从 `nxload/` 执行。在 Rudroid 根目录先运行 `cd nxload`。
 
 ## 当前范围
 
@@ -25,7 +27,7 @@ English: [README.md](README.md)。
 
 [构建](dm/linux/BUILD.md) · [架构与运行策略](dm/linux/DEVELOPMENT.md) · [WSI 接入](dm/linux/WSI.md) · [贡献约定](CONTRIBUTING.zh-CN.md) · [安全说明](SECURITY.md)
 
-共享 host、graphics 和翻译器源码沿用上游布局。移动端前端源码为保持来源连续性而保留，本分支的发行与验证范围为 ARM64 Linux。
+共享 host、graphics 和翻译器源码沿用上游布局。复用的移动端服务及离线工具用于 ARM64 Linux 构建。
 
 ## 来源与许可
 

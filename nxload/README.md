@@ -1,8 +1,10 @@
-# NX Linux
+# nxload
 
 ARM64 Linux compatibility runtime and offline preparation tools for explicitly supported Nintendo Switch titles, based on D2R Mobile. It adapts the original program's OS services and NVN graphics calls. Current title adapters cover D2R and Soul Knight NS 1.2.0; it is not a general Switch emulator.
 
 中文说明：[README.zh-CN.md](README.zh-CN.md).
+
+Run the commands below from `nxload/` (`cd nxload` from the Rudroid root).
 
 ## Current scope
 
@@ -24,7 +26,7 @@ Game files, keys, rewritten game modules, generated shaders, saves and driver ca
 
 [Build](dm/linux/BUILD.md) · [Architecture and runtime policy](dm/linux/DEVELOPMENT.md) · [WSI integration](dm/linux/WSI.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-The shared host, graphics and translator sources retain their upstream layout. Mobile frontend code remains for source continuity; this fork's release and verification scope is ARM64 Linux.
+The shared host, graphics and translator sources retain their upstream layout. Shared mobile service code and offline helpers support the ARM64 Linux build.
 
 ## Sources and licenses
 

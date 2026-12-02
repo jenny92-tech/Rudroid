@@ -34,6 +34,10 @@ remain references, not assertions that Rudroid owns an upstream implementation.
 This notice does not claim rights over Bogodroid's C++ code or other contributors'
 work, or grant permission to relicense such material.
 
+nxload/ is the independent MIT-licensed NX Linux source project. See
+nxload/LICENSE, nxload/SOURCE-ORIGINS.md and the retained component notices.
+Rudroid's noncommercial terms do not apply to this imported project.
+
 Third-party exceptions
 
 - crates/capability/android/bionic/src/jump.S adapts AOSP's ARM64 setjmp code.

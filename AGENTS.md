@@ -5,7 +5,8 @@ on ARM64 Linux. The native loader runs Android IL2CPP titles and prepared Mono t
 
 ## Role
 
-Implementation lives in `crates/`; offline resource preparation lives in `tools/`.
+NS runtime and offline preparation belong to [nxload](nxload/AGENTS.md), with independent Make builds and MIT/third-party terms.
+Unity implementation lives in `crates/`; offline resource preparation lives in `tools/`.
 Bogodroid is the knowledge base; historical C++ behavior references live in its
 Git history, not a required sibling source tree.
 Read the [documentation index](docs/README.md), then the relevant module's AGENTS.

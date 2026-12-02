@@ -1,4 +1,4 @@
-# NX Linux
+# nxload
 
 ARM64 Linux compatibility runtime and offline preparation tools for a player's own D2R Switch files. Start in `dm/linux/`; shared host, graphics, Android service helpers and shader translation remain in their original directories.
 
@@ -16,13 +16,13 @@ ARM64 Linux compatibility runtime and offline preparation tools for a player's o
 
 Read [build instructions](dm/linux/BUILD.md) before compiling. Reuse an existing toolchain or the documented existing container; do not install toolchains, pull new images or change the system driver as a side effect of a routine check. Keep native build inputs unchanged during compilation.
 
-Run synthetic tests from the repository root with `python3 -B -m unittest discover -s dm/linux/tests -p 'test_*.py'`. Hardware and original-game acceptance is separate; a source review does not authorize starting or deploying a game.
+Run synthetic tests from the nxload directory with `python3 -B -m unittest discover -s dm/linux/tests -p 'test_*.py'`. Hardware and original-game acceptance is separate; a source review does not authorize starting or deploying a game.
 
 ## Workspace lifecycle
 
 | Content | Location |
 |---|---|
-| Maintained sources | `dm/`, `tools/`, repository documents |
+| Maintained sources | `dm/`, project documents |
 | Fixed Linux build output | `dm/linux/out/` |
 | Current audit or experiment | `.scratch/<component>/`, one active directory per component |
 | Accepted delivery | `dist/`, one current package per product with checksums |
@@ -36,10 +36,10 @@ Keep unique originals and player profiles intact. Clear completed build staging 
 | `dm/linux/` | Linux service, desktop preparation, installation and regression tests |
 | `dm/host/` | Guest loading, OS/service adaptation and shared runtime interfaces |
 | `dm/gfx/` | NVN recording, Vulkan/GLES adaptation, texture handling and shader tools |
-| `dm/android/` | Shared service/input helpers and retained upstream mobile frontend |
-| `dm/ios/` | Retained upstream frontend and preparation helper sources |
+| `dm/android/` | Shared service/input helpers |
+| `dm/ios/` | Upstream touch-layout preparation helper |
 | `dm/third_party/` | Upstream translators/support code with original licenses |
 | `docs/` | Shared input, dependency and interface-fact documentation |
-| `tools/` | Upstream build and preparation helpers |
+| `dm/tools/` | Shared offline preparation helpers |
 | `SOURCE-ORIGINS.md` | Origin revisions and third-party license boundaries |
 | `SECURITY.md` | Vulnerability reporting and private-input handling |

@@ -20,10 +20,16 @@ if [ "${1:-}" = --host-only ]; then
 fi
 headers="${D2R_VULKAN_HEADERS:?Set D2R_VULKAN_HEADERS to the Vulkan-Headers include directory}"
 [ -f "$headers/vulkan/vulkan.h" ]
-[ -f "$root/dm/linux/out/target-libs/libvulkan.so.1" ] || {
+targets=(all)
+case "${1:-}" in
+  --runtimes) targets=(/out/d2r-linux /out/d2r-linux-novideo /out/d2r-linux-gles-novideo) ;;
+  "") ;;
+  *) echo "Usage: $0 [--host-only|--runtimes]" >&2; exit 2 ;;
+esac
+if [ "${targets[0]}" = all ] && [ ! -f "$root/dm/linux/out/target-libs/libvulkan.so.1" ]; then
   echo 'Copy the target Vulkan loader to dm/linux/out/target-libs/libvulkan.so.1 first.' >&2
   exit 1
-}
+fi
 docker run --rm --pull=never --name d2r-linux-build --platform linux/amd64 \
   --cpus 2 --memory 4g --read-only --tmpfs /tmp:rw,nosuid,size=512m \
   --mount "type=bind,src=$root,dst=/src,readonly" \
@@ -31,4 +37,4 @@ docker run --rm --pull=never --name d2r-linux-build --platform linux/amd64 \
   --mount "type=bind,src=$headers,dst=/vulkan-headers,readonly" \
   --workdir /src/dm/linux "$image" \
   make --always-make --jobs=2 OUT=/out "GAME_BUILD=$game_build" CPPFLAGS=-I/vulkan-headers \
-  'LDLIBS=/out/target-libs/libvulkan.so.1 -lm' all
+  'LDLIBS=/out/target-libs/libvulkan.so.1 -lm' "${targets[@]}"

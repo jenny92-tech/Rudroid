@@ -2,6 +2,8 @@
 
 The native build needs an ARM64 GNU/Linux compiler/sysroot, SDL2 and zlib development libraries, Vulkan headers, Make and Python 3. Game files are not needed to compile the runtime.
 
+From the Rudroid root, first run `cd nxload`. These Make targets use the NX builder independently of the Unity Cargo workspace.
+
 ## Existing cross-build environment
 
 The maintained container entry reuses the existing `bogo-builder:dev` linux/amd64 image. It never pulls or creates an image. Set `D2R_VULKAN_HEADERS` to an existing Vulkan-Headers `include/` directory; the probe targets also need the target Vulkan loader at `dm/linux/out/target-libs/libvulkan.so.1`.
@@ -9,6 +11,8 @@ The maintained container entry reuses the existing `bogo-builder:dev` linux/amd6
 ```sh
 D2R_GAME_BUILD=94012 D2R_VULKAN_HEADERS=/path/to/Vulkan-Headers/include bash dm/linux/build.sh
 ```
+
+For the three D2R runtimes (Vulkan video/novideo and experimental GLES novideo), append `--runtimes` to the command. These targets do not link the target Vulkan loader at build time. The Launcher Pack classic 2G entry expects build 94012 and Vulkan novideo. Both [Soul Knight builds](soulknight_ns/README.md) accept the same Vulkan header directory.
 
 The wrapper uses a read-only source mount, the fixed `d2r-linux-build` container name, 2 CPUs and 4 GiB. `--host-only` builds the diagnostic CPU host. Production runtime targets use `NDEBUG`, strip debug/symbol tables and embed their source revision, kind and game build. Probe executables remain diagnostic and cannot pass the public package gate.
 
@@ -38,7 +42,7 @@ The native CPU fixtures `anonymous-physical-memory-probe`, `file-backed-physical
 and `linux-heap-reclaim-probe` exercise production memory SVCs with synthetic pages.
 They check query boundaries, permissions, overlapping requests, rollback and actual
 residency/zero-fill. The file-backed fixture also accepts `--defer`, `--pools` and
-`--reserve-edge`; use a temporary Linux filesystem supporting hole punching and
+`--pools --reserve-edge`; use a temporary Linux filesystem supporting hole punching and
 at least the runtime's existing 128 MiB reserve (`DM_TEST_BACKING_ROOT` selects it).
 Heap reclamation is limited to private anonymous tails; shared/DMA-backed tails
 are rejected without discarding their storage. These fixtures need no GPU or game.

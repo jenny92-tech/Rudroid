@@ -10,7 +10,7 @@ Switch 1.2.0、Unity 2018.4.12f1 IL2CPP 的 ARM64 Linux 原生适配，题号 `0
 ## 构建
 
 `build.py` 只复用已存在且身份匹配的交叉构建镜像与 Vulkan 头文件，不获取工具链或驱动。
-先准备构建脚本声明的环境，再从仓库根运行：
+从 Rudroid 根目录进入 `nxload/`。设置 `D2R_VULKAN_HEADERS` 指向已有 Vulkan-Headers include 目录，或沿用项目内 `dm/linux/out/toolchain/vulkan-headers`，然后运行：
 
 ```sh
 python3 dm/linux/soulknight_ns/build.py
