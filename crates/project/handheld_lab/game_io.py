@@ -14,6 +14,7 @@ import uuid
 import zlib
 from pathlib import Path
 
+import diagnostics
 from game_transport import (
     DEFAULT_TIMEOUT, AdbTransport, DockerTransport, LocalTransport, Result,
     SshTransport, Transport, required_endpoint, run_process,
@@ -215,6 +216,12 @@ def main():
     parser.add_argument("--user", default="root")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("probe")
+    snapshot = commands.add_parser("snapshot", help="read current device performance counters")
+    diagnose = commands.add_parser("diagnose", help="export read-only device diagnostics")
+    diagnose.add_argument("--output", type=Path, required=True)
+    for command in (snapshot, diagnose):
+        command.add_argument("--pid", type=int, help="optional test process to account for")
+        command.add_argument("--seconds", type=int, choices=range(1, 11), default=1)
     add_game_commands(commands)
     args = parser.parse_args()
     transport = None
@@ -235,6 +242,16 @@ def main():
             if result.returncode:
                 return emit_result(result)
             print(json.dumps({"target": transport.describe(), "capabilities": parse_capabilities(result.text_stdout())}, indent=2))
+            return 0
+        if args.command in ("snapshot", "diagnose"):
+            report = diagnostics.collect(transport, args.seconds, args.pid)
+            if args.command == "snapshot":
+                print(diagnostics.readable(report), end="")
+            else:
+                args.output.mkdir(parents=True, exist_ok=True)
+                directory = Path(tempfile.mkdtemp(prefix="handheld-", dir=args.output))
+                diagnostics.write_report(report, directory)
+                print(directory.resolve())
             return 0
         return game_command(args, transport)
     except (OSError, ValueError) as error:

@@ -88,7 +88,7 @@ class Transport:
     def probe_library(self) -> bytes:
         environment = "".join(f"export {key}={shlex.quote(value)}\n"
                               for key, value in self.probe_environment.items())
-        return environment.encode() + (ROOT / "game-probe.sh").read_bytes()
+        return environment.encode() + (ROOT / "game-probe.sh").read_bytes() + (ROOT / "device-facts.sh").read_bytes()
 
     def probe_program(self) -> bytes:
         return self.probe_library() + (ROOT / "dispatch.sh").read_bytes()

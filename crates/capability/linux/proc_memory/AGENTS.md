@@ -20,3 +20,5 @@ NX's GNU Make/sysroot and its fixed cross image have no Rust compiler. They asse
 | `nx.rs`, `nx_meminfo.S` | C entry and its compiler-generated GNU assembler source |
 | `emit.sh`, `tests/` | Deterministic compilation, actual guard and error fixtures |
 | `LICENSE` | NX Linux MIT notice |
+
+Handheld Lab’s optional `handheld-memory` example returns the present kernel counters in KiB for read-only diagnostics. Its CLI is maintained under `project/handheld_lab/helpers/` and retains that project’s CC BY-NC-SA 4.0 terms.

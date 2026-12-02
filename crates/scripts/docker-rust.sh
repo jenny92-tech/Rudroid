@@ -5,13 +5,13 @@
 set -euo pipefail
 
 usage() {
-    echo 'Usage: bash crates/scripts/docker-rust.sh {build|test|check|proc-memory-asm} [--release | --debug] [--thin-lto] [--diag-probes] [--pgo-generate | --pgo-use <profdata>] [--sdl | --vulkan | --portable-wayland | --malisx2 [--driver-only]] [-- <cargo args>] (default: Release)' >&2
+    echo 'Usage: bash crates/scripts/docker-rust.sh {build|test|check|proc-memory-asm|handheld-memory} [--release | --debug] [--thin-lto] [--diag-probes] [--pgo-generate | --pgo-use <profdata>] [--sdl | --vulkan | --portable-wayland | --malisx2 [--driver-only]] [-- <cargo args>] (default: Release)' >&2
     exit 2
 }
 [ "$#" -gt 0 ] || usage
 action="$1"; shift
-[ "$action" != proc-memory-asm ] || [ "$#" = 0 ] || usage
-case "$action" in build|test|check|proc-memory-asm) ;; *) usage ;; esac
+case "$action" in proc-memory-asm|handheld-memory) [ "$#" = 0 ] || usage ;; esac
+case "$action" in build|test|check|proc-memory-asm|handheld-memory) ;; *) usage ;; esac
 args=(--locked)
 features=''
 sdl=0
@@ -152,6 +152,10 @@ if [ "$action" = test ] && [ "$sdl" = 1 ]; then
 fi
 if [ "$action" = proc-memory-asm ]; then
     command=(sh capability/linux/proc_memory/emit.sh /work/crates/target/nx_meminfo.S)
+    args=()
+fi
+if [ "$action" = handheld-memory ]; then
+    command=(cargo build --locked --release -p rudroid-linux-proc-memory --example handheld-memory)
     args=()
 fi
 name='rudroid-rust'

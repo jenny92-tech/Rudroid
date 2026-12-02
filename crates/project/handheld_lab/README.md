@@ -22,3 +22,9 @@ Install Pack's existing `record_screen.sh` in the device helper directory for de
 Run `python3 -m unittest discover -s tests` on the host. On Linux, compile `tests/test_handheld_input.c` with `cc -std=c11 -Wall -Wextra -Werror` and run it to test the native touch and failure paths without accessing a device.
 
 Derived from the Launcher Pack handheld-lab controller, agent and native providers, including its direct-touch changes. Copyright jenny92-tech and contributors. See [LICENSE](LICENSE) for CC BY-NC-SA 4.0. This independent developer project is outside the Unity runtime kit.
+
+## Read-only diagnostics
+
+`devtools --transport adb --endpoint "$SERIAL" diagnose --seconds 2 --output ./reports` returns a unique local directory with JSON and Markdown. `snapshot` prints the same counters. Add `--pid "$TEST_PID"` for the chosen process. Compare elapsed time, aggregate CPU utilization, per-policy clock and paired driver GPU readings. CPU utilization excludes idle and iowait. Process CPU is normalized to one online logical CPU. Missing counters carry a reason. Core availability is a PATH inventory and does not establish permission to dump a process.
+
+With Rudroid's existing ARM64 build image, `bash crates/scripts/docker-rust.sh handheld-memory` builds the optional `target/release/examples/handheld-memory` provider in the fixed Docker target cache. Place it in the private helper directory and set `--helper-dir` to use the same MIT Rust meminfo reader as Unity and NX. On other compatible Linux targets, the POSIX probe can forward the kernel's labelled KiB counters without installing it. Unlike Unity's low-memory policy, the report shows missing MemAvailable as unavailable. The probe reads accounting files; RSS, PSS, dirty/private/anonymous/file and swap values come from kernel accounting.

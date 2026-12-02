@@ -6,6 +6,7 @@ set -eu
 cmd=${1:-}
 [ "$#" -gt 0 ] && shift
 case "$cmd" in
+    device-facts) device_facts "$@" ;;
     capabilities) game_capabilities ;;
     touch) game_touch "$@" ;;
     record) game_record "$@" ;;

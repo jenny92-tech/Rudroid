@@ -357,6 +357,7 @@ cmd_cleanup_temp() {
 }
 
 game_capabilities() {
+    if [ -r /proc/stat ]; then capability device-diagnostics yes linux "read-only IP, CPU, GPU and memory samples"; else capability device-diagnostics no none "Linux procfs unavailable"; fi
     if has handheld-event && [ -r /proc/bus/input/devices ]; then
         capability input-observe yes handheld-event "bounded evdev event observation"
     elif [ -r /proc/bus/input/devices ]; then
