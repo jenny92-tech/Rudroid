@@ -28,3 +28,8 @@ Derived from the Launcher Pack handheld-lab controller, agent and native provide
 `devtools --transport adb --endpoint "$SERIAL" diagnose --seconds 2 --output ./reports` returns a unique local directory with JSON and Markdown. `snapshot` prints the same counters. Add `--pid "$TEST_PID"` for the chosen process. Compare elapsed time, aggregate CPU utilization, per-policy clock and paired driver GPU readings. CPU utilization excludes idle and iowait. Process CPU is normalized to one online logical CPU. Missing counters carry a reason. Core availability is a PATH inventory and does not establish permission to dump a process.
 
 With Rudroid's existing ARM64 build image, `bash crates/scripts/docker-rust.sh handheld-memory` builds the optional `target/release/examples/handheld-memory` provider in the fixed Docker target cache. Place it in the private helper directory and set `--helper-dir` to use the same MIT Rust meminfo reader as Unity and NX. On other compatible Linux targets, the POSIX probe can forward the kernel's labelled KiB counters without installing it. Unlike Unity's low-memory policy, the report shows missing MemAvailable as unavailable. The probe reads accounting files; RSS, PSS, dirty/private/anonymous/file and swap values come from kernel accounting.
+
+The standalone helper build takes a native Rust compiler for the shared evdev reader,
+or a matching static archive via `HANDHELD_EVDEV_LIB`. In this workspace run
+`bash crates/scripts/docker-rust.sh evdev` for both ARM64 libraries under
+`crates/target/docker-linux-arm64/target/evdev/`. Only install the linked helper.

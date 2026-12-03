@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 from wine_catalog import launcher_asset
+from wine_evdev import EventInventory
 
 
 EVENT = struct.Struct("llHHi")
@@ -169,7 +170,12 @@ class InputSession:
         private_home = root / "home"
         private_home.mkdir(exist_ok=True)
         env["HOME"] = str(private_home)
-        before = set(Path("/sys/class/input").glob("event*"))
+        discovery = self.app_root / "librd_evdev.so"
+        installed = root / discovery.name
+        if not installed.is_file() or installed.read_bytes() != discovery.read_bytes():
+            shutil.copyfile(discovery, installed)
+        inventory = EventInventory(installed)
+        before = inventory.snapshot()
         self.log = (Path(self.profile["runtime_mount"]) / "logs/launcher-input.log").open("w" if tools is self.profile else "a")
         print("INPUT_HELPER", str(helper), "INPUT_LIBRARY", str(library),
               "CONTROLLER_DB", env["SDL_GAMECONTROLLERCONFIG_FILE"], file=self.log, flush=True)
@@ -181,14 +187,9 @@ class InputSession:
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError("输入转换器启动失败；请查看 logs/launcher-input.log")
-            for event in set(Path("/sys/class/input").glob("event*")) - before:
-                name = event / "device/name"
-                if name.is_file() and name.read_text().strip() == "Fake Keyboard Mouse":
-                    try:
-                        self.keyboard_fd = os.open("/dev/input/" + event.name, os.O_RDONLY | os.O_NONBLOCK)
-                    except FileNotFoundError:
-                        continue
-                    return self
+            self.keyboard_fd = inventory.open_keyboard(before, self.process.pid)
+            if self.keyboard_fd is not None:
+                return self
             time.sleep(0.05)
         raise RuntimeError("输入转换器未创建虚拟键鼠设备")
 

@@ -34,3 +34,9 @@ Rudroid local main `0a0e927` and Launcher Pack local main `00b4848` form the rev
 From the public archived ELF and descriptor, `build-runtime.py --wsi` reproduced all fields of the component catalog entry: 132,547 compressed bytes and SHA-256 `d752cb930161e9f63eb07cab9edf133903d0b02d65ca95a5a7772f073b9c402f`. Git stores the ELF as 0644. The builder writes 0755 for the ELF and 0644 for the descriptor inside the tarball. The host Clang/LLD cross-link also produced both Win64 GUI helpers. Those local PE builds were compile checks only.
 
 On a MiniLoong RK3566 / 4 GiB running LoongOS 1.4.0.52, the temporary SD-card layout ran its actual Ports bridge. A separate private mount namespace used the device’s existing bootstrap software image, verified by the original bootstrap code, with matching bootstrap provenance and temporary caches. Automatic device detection rejected the unregistered firmware before creating player state. With an explicit 1.4.0.36 test profile, the menu’s list entry discovered the installed Sunken Dragon adapter and reported five missing game files. This exercised the public shell, private interpreter, discovery and missing-data path. No Windows game was started or prefix installed. The local checkout supplied no complete pinned component inputs; the historical Wine driver builder image was absent. A complete Wine/Box64 offline pack, a fresh bootstrap build, gameplay and other handheld firmware were not validated.
+
+Je-Wine ships the ARM64 `librd_evdev.so` next to the launcher. Build it with
+`bash crates/scripts/docker-rust.sh evdev` from the Rudroid root. The session
+snapshots sysfs before spawning the converter and matches its own uinput
+description with pidfd_getfd and UI_GET_SYSNAME. Kernels and process permissions
+must permit duplication of a direct child's descriptor.

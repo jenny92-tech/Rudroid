@@ -108,3 +108,6 @@ Rudroid 的可执行入口分三类，**先查本表再动手**；禁止为同�
 `docker-rust.sh proc-memory-asm` regenerates the NX C-only build input from the shared Rust reader. See [build instructions](../BUILD-DOCKER.md).
 
 Handheld Lab `snapshot` and `diagnose` collect read-only device counters. The fixed Docker action `handheld-memory` builds the optional developer probe that shares Linux proc-memory with Unity/NX. See the [Handheld Lab guide](../crates/project/handheld_lab/README.md#read-only-diagnostics).
+
+`bash crates/scripts/docker-rust.sh evdev` produces the shared Rust evdev C ABI
+for the Je-Wine launcher and the standalone handheld-event observer.

@@ -18,8 +18,14 @@ fi
     "$helper_root/handheld-input.c" -o "$build_dir/handheld-input"
 "$compiler" -std=c11 -O2 -Wall -Wextra -Werror $static_flag \
     "$helper_root/handheld-fbshot.c" -o "$build_dir/handheld-fbshot"
+if [ -z "${HANDHELD_EVDEV_LIB:-}" ]; then
+    evdev_dir=$(mktemp -d)
+    trap 'rm -rf "$evdev_dir"' EXIT
+    sh "$helper_root/../../../capability/linux/evdev/build.sh" "$evdev_dir" static
+    HANDHELD_EVDEV_LIB="$evdev_dir/librd_evdev.a"
+fi
 "$compiler" -std=c11 -O2 -Wall -Wextra -Werror $static_flag \
-    "$helper_root/handheld-event.c" -o "$build_dir/handheld-event"
+    "$helper_root/handheld-event.c" "$HANDHELD_EVDEV_LIB" -lpthread -ldl -lm -o "$build_dir/handheld-event"
 strip "$build_dir/handheld-input" "$build_dir/handheld-fbshot" \
     "$build_dir/handheld-event" 2>/dev/null || true
 printf '%s\n' "$build_dir/handheld-input" "$build_dir/handheld-fbshot" \

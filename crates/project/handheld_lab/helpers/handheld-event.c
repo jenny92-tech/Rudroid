@@ -4,8 +4,6 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
-#include <fcntl.h>
-#include <glob.h>
 #include <linux/input.h>
 #include <poll.h>
 #include <stdbool.h>
@@ -30,44 +28,24 @@ static long long monotonic_ms(void) {
     return (long long)now.tv_sec * 1000LL + now.tv_nsec / 1000000LL;
 }
 
-static bool read_name(const char *path, char *name, size_t capacity) {
-    FILE *source = fopen(path, "r");
-    if (source == NULL) return false;
-    bool ok = fgets(name, (int)capacity, source) != NULL;
-    fclose(source);
-    if (!ok) return false;
-    name[strcspn(name, "\r\n")] = '\0';
-    return true;
-}
+struct selection {
+    const char *needle;
+    int fd;
+    char event[128], name[256];
+};
+#include "../../../capability/linux/evdev/evdev.h"
 
-static bool find_event(const char *needle, char *device, size_t device_capacity,
-                       char *found_name, size_t name_capacity) {
-    glob_t matches;
-    memset(&matches, 0, sizeof(matches));
-    if (glob("/sys/class/input/event*/device/name", 0, NULL, &matches) != 0) {
-        globfree(&matches);
-        return false;
+static void select_event(const char *event, const char *id, const char *name, void *user) {
+    struct selection *s = user;
+    if (s->fd >= 0 || !strstr(name, s->needle)) return;
+    int fd = rd_event_open(event, id);
+    if (fd < 0) {
+        if (fd != -ENOENT && fd != -ENODEV) s->fd = fd;
+        return;
     }
-    bool found = false;
-    for (size_t index = 0; index < matches.gl_pathc && !found; ++index) {
-        char name[256];
-        if (!read_name(matches.gl_pathv[index], name, sizeof(name)) || strstr(name, needle) == NULL) {
-            continue;
-        }
-        const char *event = strstr(matches.gl_pathv[index], "/event");
-        if (event == NULL) continue;
-        event++;
-        const char *slash = strchr(event, '/');
-        if (slash == NULL) continue;
-        size_t event_length = (size_t)(slash - event);
-        if (event_length == 0 || event_length > 40) continue;
-        int written = snprintf(device, device_capacity, "/dev/input/%.*s", (int)event_length, event);
-        if (written < 0 || (size_t)written >= device_capacity) continue;
-        snprintf(found_name, name_capacity, "%s", name);
-        found = true;
-    }
-    globfree(&matches);
-    return found;
+    s->fd = fd;
+    snprintf(s->event, sizeof s->event, "%s", event);
+    snprintf(s->name, sizeof s->name, "%s", name);
 }
 
 int main(int argc, char **argv) {
@@ -86,18 +64,14 @@ int main(int argc, char **argv) {
         return 64;
     }
 
-    char device[128];
-    char name[256];
-    if (!find_event(argv[1], device, sizeof(device), name, sizeof(name))) {
-        fprintf(stderr, "input device not found: %s\n", argv[1]);
-        return 66;
-    }
-    int input = open(device, O_RDONLY | O_NONBLOCK);
+    struct selection selected = {.needle = argv[1], .fd = -ENOENT};
+    int rc = rd_events(select_event, &selected);
+    int input = rc < 0 ? rc : selected.fd;
     if (input < 0) {
-        perror("open input device");
-        return 1;
+        fprintf(stderr, "input device %s: %s\n", argv[1], strerror(-input));
+        return input == -ENOENT ? 66 : 1;
     }
-    printf("device=%s name=%s\n", device, name);
+    printf("device=/dev/input/%s name=%s\n", selected.event, selected.name);
     fflush(stdout);
 
     long long deadline = monotonic_ms() + timeout_ms;
