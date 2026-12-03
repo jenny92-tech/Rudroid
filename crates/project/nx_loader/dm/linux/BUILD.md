@@ -63,3 +63,48 @@ The build also mounts `crates/capability/linux/proc_memory/` from the same check
 Make assembles its source-matched Rust-generated AArch64 binding with the existing
 GNU compiler. A clean NX build needs neither Cargo nor a prebuilt archive. The
 Release identity includes the Rust source, compilation recipe and assembler input.
+
+## Title selection and acceptance
+
+```mermaid
+flowchart LR
+    D["Makefile · GAME_BUILD"] --> DA["d2r/host_probe.c"]
+    S["soulknight_ns/build.py · backend"] --> SA["soulknight_ns/host.c"]
+    DA --> L["dm/host/loader.c · load_modules"]
+    SA --> L
+    L --> M["selected module-mapped hook"]
+    DA --> DI["D2R SDK init and nnMain"]
+    SA --> SI["verify three module IDs, initialize SDK and enter nnMain"]
+    DI --> F["shared OS services and NVN"]
+    SI --> F
+    F --> G["Vulkan or GLES replay"]
+    G --> W["Linux SDL window"]
+```
+
+| Stage | D2R | Soul Knight NS |
+|---|---|---|
+| Build and receipt | Main Makefile selects 90447 by default or explicit 94012 | `soulknight_ns/build.py` selects Vulkan or GLES and checks the embedded identity |
+| Startup and services | [D2R adapter](d2r/README.md), original SDK and guest entry, build-matched owned content | [Soul Knight adapter](soulknight_ns/README.md), ordered main/subsdk0/sdk identities, SDK initialization, original nnMain, font and exit services |
+| Display and gameplay | Adapter receives module mapping, notification polling, drawable extent and input events | Adapter selects native Unity resolution, SDL exit chord and save completion |
+
+Both link the shared module loader in `dm/host`, Linux OS services, NVN backends
+in `dm/gfx/nvn` and SDL window bindings. For another title, establish title and
+module build IDs, module order, SDK initialization, entry ABI, required imports,
+resource inventory and save root first. Add its adapter beside `d2r/` and
+`soulknight_ns/`, register its source list and select the front end explicitly.
+Check wrong-title and wrong-build inputs, preparer archive paths, Release
+identity, then verify device startup, input, rendering, save and clean exit
+through the owning Pack launcher.
+
+Shared NVN replay still owns classic-resource residency branches alongside the
+GPU cache and fence lifetime they govern. The upstream HLE files still contain
+SDK-overload registration and platform-conditional SVC implementations. Keep
+those ownership and ABI boundaries in view when extending the adapters.
+
+The historical offline rewriter in `dm/tools/patch_nso.py` still carries
+upstream build-specific rules and byte guards. Its exported preparer path,
+upstream provenance and existing offline policy are preserved. The SDK audio
+and HID overloads in `dm/host/hle_audio.c` and `hle_hid.c` use file-local
+queue/event and input-latch functions, respectively. Linux SVC address
+reservation and backing remain together under the mapping lock, with the
+wide-alias layout selected by the title configuration.

@@ -69,7 +69,7 @@ def execute_stub(image,record,mask,blend,control,blend_at=0x2c0aca8):
 class NativeHdTests(unittest.TestCase):
     def fixture(self,root):
         modules=root/'modules';modules.mkdir()
-        policy=(HERE/'native_hd_policy.h').read_text()
+        policy=(HERE/'d2r/native_hd_policy.h').read_text()
         toggle=re.search(r'dm_native_hd_toggle\[\]=\{(.*?)\};',policy,re.S)[1]
         words=[int(s,16) for s in re.findall(r'0x[0-9a-f]+',toggle)]
         image=bytearray(0x3070040);struct.pack_into('<'+str(len(words))+'I',image,0x33e750,*words)

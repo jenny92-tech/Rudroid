@@ -5,6 +5,10 @@
 #define DM_LINUX_SCALE3D_H
 #ifdef DM_LINUX_GFX
 #include <math.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <sys/uio.h>
 
 extern uint64_t dm_nvn_frame_count(void);
@@ -20,7 +24,7 @@ static const struct { uint32_t address,count,words[29]; } linux_s3_anchors[]={
     {0x14aeec8,29,{0xf81b0ff9,0xa9015ff8,0xa90257f6,0xa9034ff4,0xa9047bfd,0x910103fd,0x1e230021,0x528cd488,0xbc686800,0x1e210801,0x529dcf0a,0x1e250028,0x8b0a0017,0x1e230041,0x1e210800,0x1e250009,0xb94002ea,0xaa0003f3,0x6b08015f,0x54000081,0xb94006ea,0x6b09015f,0x540000e0,0x7100011f,0x7a401924,0x29020ae1,0x290026e8,0x290126e8,0x540000e1}},
 };
 #ifdef DM_LINUX_GAME_94012
-#include "../android/d2r_scale3d_profile.h"
+#include "../../android/d2r_scale3d_profile.h"
 #define LINUX_S3_ANCHORS dm_s3_anchors
 static const struct {const char *id,*build;uint32_t text,ro,data,size,global,rebuild,call0,call1;} linux_s3_profile={
     "db0507f36b84200ac05f75d76ed5026f","94012",0x1b786a0,0x1b79000,0x2056000,0x3214000,0x31e0848,0x8582f0,0xe10d58,0xe10db0};

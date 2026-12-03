@@ -1,7 +1,7 @@
 // INPUT: Synthetic local manifests and loaded-module identities in forked tests.
 // OUTPUT: Ownership defaults, exact binding, list bounds and event behavior checked.
 // POS: Linux host regression; no original files, network or cryptographic keys.
-#include "../aoc.c"
+#include "../d2r/aoc.c"
 #include <assert.h>
 #include <signal.h>
 #include <sys/resource.h>

@@ -1,7 +1,7 @@
 // INPUT: Synthetic TLSF free lists and real Linux private anonymous pages.
 // OUTPUT: Valid/invalid plan checks and unchanged metadata/live bytes after reclaim.
 // POS: CPU-pool regression; no game files or graphics dependencies.
-#include "../cpu_pool_trim.h"
+#include "../d2r/cpu_pool_trim.h"
 #include <assert.h>
 #include <stdio.h>
 #include <sys/mman.h>

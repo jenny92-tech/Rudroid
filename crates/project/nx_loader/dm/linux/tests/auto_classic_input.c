@@ -1,7 +1,7 @@
 // INPUT: Original target-mode transitions, physical activity and wrapped SDL time.
 // OUTPUT: Success disarms; only a verified main menu rearms the bounded gesture.
 // POS: Host input policy regression; no game library, SDL or input device required.
-#include "auto_classic_input.h"
+#include "d2r/auto_classic_input.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void){

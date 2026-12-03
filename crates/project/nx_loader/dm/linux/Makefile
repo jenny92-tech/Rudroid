@@ -18,6 +18,8 @@ else ifneq ($(GAME_BUILD),90447)
 $(error GAME_BUILD must be 90447 or 94012)
 endif
 
+GAME_CPPFLAGS += -DDM_LINUX_D2R
+
 PROC_MEMORY = ../../../../capability/linux/proc_memory/nx_meminfo.S
 
 .PHONY: all
@@ -41,7 +43,7 @@ $(OUT)/shared-buffer-probe: shared_buffer_probe.c memory_guard.c $(PROC_MEMORY) 
 $(OUT)/cpu-probe: cpu_probe.c | $(OUT)
 	$(CC) $(CFLAGS) -o "$@" "$<"
 
-$(OUT)/cpu-pool-trim-probe: tests/cpu_pool_trim.c cpu_pool_trim.h | $(OUT)
+$(OUT)/cpu-pool-trim-probe: tests/cpu_pool_trim.c d2r/cpu_pool_trim.h | $(OUT)
 	$(CC) $(CFLAGS) -o "$@" "$<"
 
 $(OUT)/byte-compare-probe: byte_compare_probe.c ../gfx/nvn/nvn_vk_bytes.h | $(OUT)
@@ -95,8 +97,10 @@ $(OUT)/linux-heap-reclaim-probe: tests/linux_heap_reclaim.c ../host/hle_svc.c ..
 $(OUT)/thread-handle-queries-probe: tests/thread_handle_queries.c ../host/hle_thread.c ../host/dm.h thread_slots.h thread_pause_linux.inc | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -DDM_LINUX_HOST -Wno-format -Wno-unused-function -Wno-misleading-indentation -pthread -o "$@" "$<"
 
-HOST_SRC = host_probe.c aoc.c os_services.c thread_slots.c runtime_support.c platform.c ../host/loader.c ../host/hle.c ../host/thread.c ../host/entry.S ../host/hle_thread.c ../host/hle_svc.c ../host/hle_os.c ../host/hle_sdkinit.c ../host/hle_account.c ../host/hle_friends.c ../host/hle_codec.c ../host/hle_guestthread.c ../host/hle_time.c ../host/hle_net.c ../host/hle_fs.c ../host/hle_hid.c ../host/hle_touch.c ../android/input_backend.c ../android/services_fs.c ../android/romfs_image.c ../gfx/hle_nv.c
-HOST_HEADERS = alias_backing.h alias_private_pools.h module_mapping.h thread_pause_linux.inc ../host/map_ledger.h
+D2R_SRC = d2r/host_probe.c d2r/aoc.c d2r/graphics.c d2r/memory.c
+HOST_SRC = $(D2R_SRC) $(SHARED_HOST_SRC)
+SHARED_HOST_SRC = os_services.c thread_slots.c runtime_support.c platform.c ../host/loader.c ../host/hle.c ../host/thread.c ../host/entry.S ../host/hle_thread.c ../host/hle_svc.c ../host/hle_os.c ../host/hle_sdkinit.c ../host/hle_account.c ../host/hle_friends.c ../host/hle_codec.c ../host/hle_guestthread.c ../host/hle_time.c ../host/hle_net.c ../host/hle_fs.c ../host/hle_hid.c ../host/hle_touch.c ../android/input_backend.c ../android/services_fs.c ../android/romfs_image.c ../gfx/hle_nv.c
+HOST_HEADERS = title_config.h title_hooks.h $(wildcard d2r/*.h) alias_backing.h alias_private_pools.h module_mapping.h thread_pause_linux.inc ../host/map_ledger.h
 $(OUT)/d2r-linux-host-probe: $(HOST_SRC) $(HOST_HEADERS) thread_slots.h ../host/dm.h ../host/hle.h Makefile | $(OUT)
 	$(CC) $(GAME_CPPFLAGS) -O2 -g -std=gnu11 -Wall -Wextra -Werror -Wno-format -Wno-unused-function -D_GNU_SOURCE -DDM_LINUX_HOST -DTARGET_OS_IPHONE=0 -ffixed-x18 -fno-omit-frame-pointer -o "$@" $(HOST_SRC) -pthread -ldl -lm
 
@@ -106,8 +110,8 @@ GFX_SRC = front_sdl.c keyboard_sdl.c exit_menu.c status_hud.c $(SDL_WAYLAND)/win
 	../gfx/hle_vi.c ../gfx/nvn/hle_nvn.c ../gfx/nvn/nvn_entry.S ../gfx/nvn/nvn_thunks.S \
 	../gfx/nvn/nvn_tex.c ../gfx/nvn/nvn_dirty.c ../gfx/nvn/nvn_vk.c \
 	../gfx/tex/nvn_deswizzle.c ../gfx/tex/nvn_bcdec.c
-GFX_HEADERS = $(SDL_WAYLAND)/window.h guest_heap_probe.inc $(wildcard ../gfx/nvn/*.h ../gfx/nvn/*.inc ../gfx/nvn/include/*.h ../android/nvn_*.h) audio_sdl.h memory_guard.h snapshot_store.h input_control.h keyboard_sdl.h keyboard_model.h auto_classic_input.h auto_classic_panel.h scale3d.h legacy_graphics.h native_hd.h native_hd_policy.h native_hd_94012.h native_hd_gate.h ../android/audio_aaudio.h ../android/audio_aaudio.inc
-GFX_HEADERS += ../third_party/bcdec/bcdec.h runtime_build.h build_revision.py runtime_identity.py display_size.h wait_trace.h cpu_pool_trim.h cpu_pool_trim.inc status_hud.h exit_menu.h exit_menu_glyphs.h
+GFX_HEADERS = $(SDL_WAYLAND)/window.h guest_heap_probe.inc $(wildcard ../gfx/nvn/*.h ../gfx/nvn/*.inc ../gfx/nvn/include/*.h ../android/nvn_*.h) audio_sdl.h memory_guard.h snapshot_store.h input_control.h keyboard_sdl.h keyboard_model.h d2r/auto_classic_input.h d2r/auto_classic_panel.h d2r/scale3d.h d2r/legacy_graphics.h d2r/native_hd.h d2r/native_hd_policy.h d2r/native_hd_94012.h d2r/native_hd_gate.h ../android/audio_aaudio.h ../android/audio_aaudio.inc
+GFX_HEADERS += ../third_party/bcdec/bcdec.h d2r/runtime_build.h build_revision.py runtime_identity.py display_size.h wait_trace.h d2r/cpu_pool_trim.h status_hud.h exit_menu.h exit_menu_glyphs.h
 GFX_HEADERS += $(HOST_HEADERS) ../android/nvn_platform_present.inc ../android/render_scale.h ../android/scale3d_android.inc
 $(OUT)/astc-native-probe: $(HOST_SRC) $(GFX_SRC) $(GFX_HEADERS) tests/astc_native.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(GAME_CPPFLAGS) -O2 -g -std=gnu11 -Wall -Wextra -Werror -Wno-format -Wno-unused-function -Wno-misleading-indentation -D_GNU_SOURCE -DDM_LINUX_HOST -DDM_LINUX_GFX -DTARGET_OS_IPHONE=0 -ffixed-x18 -fno-omit-frame-pointer -I../host -I../android -I../gfx/nvn -I../gfx/nvn/include -o "$@" $(HOST_SRC) $(filter-out front_sdl.c keyboard_sdl.c ../host/hle_swkbd.c ../gfx/nvn/nvn_vk.c,$(GFX_SRC)) tests/astc_native.c $(SDL2_LIBS) $(ZLIB_LIBS) -pthread -ldl -lm $(LDLIBS)

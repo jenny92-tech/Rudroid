@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import classic_resource_gate as gate
-import classic_resource_94012 as profile
+from d2r import classic_resource_94012 as profile
 from classic_bundle import descriptor
 from device_profiles import load_device, verify_components
 
@@ -86,7 +86,7 @@ class Native94012Instructions(unittest.TestCase):
         from install_game import verify_classic_modules
         from test_native_hd_prepare import execute_stub
         here=Path(__file__).resolve().parents[1]
-        header=(here/'native_hd_94012.h').read_text()
+        header=(here/'d2r/native_hd_94012.h').read_text()
         image=bytearray(0x3220040)
         sites=re.findall(r'\{(0x[0-9a-f]+),(0x[0-9a-f]+),(0x[0-9a-f]+),\{([^}]+)\},([0-9]+)\}',header)
         targets=re.search(r'dm_native_hd_target_entry\[3\]\[8\]=\{(.*?)\};',header,re.S)[1]

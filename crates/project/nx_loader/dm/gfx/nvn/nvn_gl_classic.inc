@@ -60,10 +60,15 @@ static void gl_plan_walk(const uint8_t *p,unsigned depth){
     }
     L.plan_valid=0;
 }
+#include "../../linux/title_config.h"
 void mtl_sub_index(const uint64_t *handles,int n){
-    const char *counter=getenv("DM_COUNTER_LIVENESS"),*classic=getenv("DM_CLASSIC_RENDER_CULL");
-    L.counter_enabled=counter&&atoi(counter);L.classic_enabled=classic&&atoi(classic)&&getenv("DM_GLES_SEMANTICS_ROOT");
+    const char *counter=getenv("DM_COUNTER_LIVENESS");
+    L.counter_enabled=counter&&atoi(counter);
+#ifdef DM_CLASSIC_RENDER_PROFILE
+    const char *classic=getenv("DM_CLASSIC_RENDER_CULL");
+    L.classic_enabled=classic&&atoi(classic)&&getenv("DM_GLES_SEMANTICS_ROOT");
     const char *menu=getenv("DM_LINUX_STATIC_MENU");L.menu_enabled=menu&&!strcmp(menu,"1")&&getenv("DM_GLES_SEMANTICS_ROOT");
+#endif
     L.plan_count=L.plan_position=0;L.plan_omitted=L.classic_valid=L.menu_valid=0;L.draw_counter_live=1;L.plan_valid=L.counter_enabled||L.classic_enabled||L.menu_enabled;
     if(n<0){L.plan_valid=0;return;}for(int i=0;i<n&&L.plan_valid;i++)gl_plan_walk((const uint8_t *)(uintptr_t)handles[i],0);
     if(L.plan_valid){

@@ -26,6 +26,8 @@ int dm_linux_host_main(int argc,char **argv) {
      * loader binds hidden/protected/local definitions to their own module. */
     const char *names[]={"main","subsdk0","sdk"};
     const char *ids[]={"02242ae4e90dcf439210fe87f692de05","5a7ada8dd7447c10aa244944f64d0aff","ad3fdfbd62a5f4b082d385ffe420d440"};
+    void dm_android_loader_probe_allow_unused_force(void);
+    dm_android_loader_probe_allow_unused_force();
     load_modules(argv[1],names,3);
     if(g_nmod!=3)die("Soul Knight module count differs");
     for(unsigned i=0;i<3;i++)if(strcmp(g_mod[i].name,names[i])||strcmp(g_mod[i].build_id,ids[i]))

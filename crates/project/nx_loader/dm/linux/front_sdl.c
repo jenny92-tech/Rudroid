@@ -4,10 +4,7 @@
 #include "../host/hle.h"
 #include "../host/front.h"
 #include "../android/input_backend.h"
-#include "auto_classic_input.h"
-extern int dm_linux_classic_target_mode(void);
 extern int dm_linux_menu_scene_context(void);
-extern void dm_linux_menu_scene_changed(void);
 #include <SDL2/SDL.h>
 #include "wait_trace.h"
 #include <errno.h>
@@ -33,16 +30,18 @@ extern void dm_linux_menu_scene_changed(void);
 #include <stdatomic.h>
 #include <unistd.h>
 
-static SDL_Window *window;
-#ifdef DM_LINUX_GAME_94012
-static uint64_t guest_extent;
-uint64_t front_game_res(int docked) { (void)docked;return guest_extent; }
+static int dm_linux_front_main(int, char **);
+#ifdef DM_LINUX_SOULKNIGHT
+#include "soulknight_ns/frontend.h"
+#elif defined(DM_LINUX_D2R)
+#include "d2r/frontend.h"
+#else
+#error Select a Linux title front end
 #endif
+static SDL_Window *window;
 static _Atomic int input_ready, finished;
 static _Atomic uint64_t presented;
-#ifdef DM_LINUX_SOULKNIGHT
-uint64_t soul_present_count(void) {return atomic_load(&presented);}
-#endif
+uint64_t dm_front_present_count(void) {return atomic_load(&presented);}
 static int guest_result, guest_argc;
 static char **guest_argv;
 void *dm_android_native_window(void) { return window; }
@@ -68,9 +67,7 @@ void dm_android_front_presented(uint64_t frame) {
     }
 }
 void dm_host_shutdown(const char *why) {
-#ifdef DM_LINUX_SOULKNIGHT
-    int soul_oe_request_exit(void);if(!soul_oe_request_exit())return;
-#endif
+    if (!dm_title_exit_requested()) return;
     LOG("LINUX_SHUTDOWN reason=%s presented=%llu", why, (unsigned long long)atomic_load(&presented));
     /* Keep the process-owned SDL window alive through termination. Do not
      * destroy its native handles while a guest render worker can access them. */
@@ -82,7 +79,7 @@ int front_text_input(const char *title,const char *sub,const char *guide,
     (void)title;(void)sub;(void)guide;
     extern int g_swkbd_name_panel,g_swkbd_numeric_max;
     return dm_linux_keyboard_request(initial,maxlen,
-        g_swkbd_name_panel||dm_linux_menu_scene_context()==5,g_swkbd_numeric_max,text,capacity);
+        dm_title_name_panel(g_swkbd_name_panel),g_swkbd_numeric_max,text,capacity);
 }
 void dm_ui_text_entered(const char *text) { LOG("LINUX_KEYBOARD returned_text=%d",text&&*text); }
 static void *run_guest(void *opaque) {
@@ -110,14 +107,7 @@ static uint64_t button_bits(SDL_GameController *controller, const Uint8 *keys) {
     if (controller && SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>8192) bits |= 1ull<<9;
     return bits;
 }
-int main(int argc, char **argv) {
-#if defined(DM_SOULKNIGHT_PRODUCTION_BUILD) || defined(DM_SOULKNIGHT_GLES_EXPERIMENT)
-#ifdef DM_SOULKNIGHT_PRODUCTION_BUILD
-    if(argc!=2){fprintf(stderr,"usage: soulknight-ns NATIVE_DIRECTORY\n");return 2;}
-#endif
-    char *launch_argv[]={argv[0],argc>1?argv[1]:NULL,NULL,"game",NULL};
-    if(argc==2){argv=launch_argv;argc=4;}
-#endif
+static int dm_linux_front_main(int argc, char **argv) {
     dm_linux_memory_guard_init();
     if(argc==3&&!strcmp(argv[1],"--audio-probe")) {
         dm_android_audio_metrics stereo,surround;
@@ -147,11 +137,7 @@ int main(int argc, char **argv) {
 #ifdef DM_LINUX_GLES
     if(dm_linux_gles_configure())die("GLES context configuration: %s",SDL_GetError());
 #endif
-#ifdef DM_LINUX_SOULKNIGHT
-    const char *window_title="元气骑士_ns";
-#else
-    const char *window_title=surface_probe?"D2R Vulkan display test (no game)":"Diablo II Resurrected — Linux bring-up";
-#endif
+    const char *window_title=dm_title_window_name(surface_probe);
     window = SDL_CreateWindow(window_title,SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,1280,720,SDL_WINDOW_SHOWN|SDL_WINDOW_FULLSCREEN_DESKTOP|
         (dm_linux_vulkan_private_requested() ? 0 :
@@ -165,12 +151,7 @@ int main(int argc, char **argv) {
     if (!dm_linux_vulkan_bind_window(window)) die("Linux Vulkan window binding: %s",SDL_GetError());
     int pixel_width,pixel_height;dm_linux_vulkan_drawable_size(window,&pixel_width,&pixel_height);
     LOG("LINUX_WINDOW driver=%s pixels=%dx%d fullscreen_desktop=true",SDL_GetCurrentVideoDriver(),pixel_width,pixel_height);
-#ifdef DM_LINUX_GAME_94012
-    guest_extent=dm_linux_display_extent(pixel_width,pixel_height);
-    if(!guest_extent)die("Linux drawable has no usable game extent");
-    LOG("LINUX_GAME_EXTENT drawable=%dx%d guest=%ux%u handheld=docked aspect_preserved=1",pixel_width,pixel_height,
-        (unsigned)guest_extent,(unsigned)(guest_extent>>32));
-#endif
+    dm_title_drawable(pixel_width,pixel_height);
     const char *shaders=getenv("DM_SHADER_ROOT");
     if (!shaders || !*shaders) die("Set DM_SHADER_ROOT to the shaders translated from this game build");
     void dm_vk_set_shader_root(const char *);
@@ -186,9 +167,7 @@ int main(int argc, char **argv) {
             dm_linux_vulkan_private_requested() ? "true" : "false", display_probe ? 1 : 0);
         if (fclose(out)) die("Linux surface probe result close");
         LOG("LINUX_SURFACE_PROBE passed; game_frames=0");
-#if defined(DM_LINUX_SOULKNIGHT) && defined(DM_LINUX_GLES)
-        if(display_probe)printf("SOULKNIGHT_GLES=1\nPORTKIT_DISPLAY_WIDTH=%d\nPORTKIT_DISPLAY_HEIGHT=%d\n",pixel_width,pixel_height);
-#endif
+        dm_title_surface_probe(display_probe,pixel_width,pixel_height);
         if (display_probe) {
             Uint32 until=SDL_GetTicks()+3000;
             while ((Sint32)(until-SDL_GetTicks())>0) {
@@ -212,15 +191,10 @@ int main(int argc, char **argv) {
     SDL_GameController *controller=NULL;
     const char *test_control=getenv("DM_LINUX_INPUT_CONTROL");
     dm_linux_test_input test_input={0};
-    DmAutoClassicInput auto_classic={0};const char *auto_value=getenv("DM_LINUX_AUTO_CLASSIC");
-    if(auto_value&&strcmp(auto_value,"0")&&strcmp(auto_value,"1"))die("auto classic requires 0 or 1");
-    int auto_enabled=auto_value&&!strcmp(auto_value,"1");
-    Uint32 status_next=0,auto_rearm_next=0,exit_check_next=0;int exit_ready=0;uint64_t exit_previous=0;
-    Uint32 old_window_flags=~0u;uint64_t old_scene_input=0;Uint32 scene_input_started=0,scene_repeat_next=0;
+    dm_title_front_init();
+    Uint32 status_next=0,old_window_flags=~0u;
     while (!atomic_load(&finished)) {
-#ifdef DM_LINUX_SOULKNIGHT
-        int soul_oe_exit_ready(void);if(soul_oe_exit_ready())dm_host_shutdown("guest exit handling complete or deadline");
-#endif
+        dm_title_poll_exit();
         dm_linux_memory_guard_poll();
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -268,54 +242,11 @@ int main(int argc, char **argv) {
             old_window_flags=flags;status_next=now+5000;
         }
         if(test_control&&*test_control)dm_linux_test_poll(&test_input,test_control,now,&buttons,&lx,&ly,&rx,&ry);
-#ifdef DM_LINUX_SOULKNIGHT
-        if((buttons&((1ull<<10)|(1ull<<11)))==((1ull<<10)|(1ull<<11)))dm_host_shutdown("Select+Start");
-#endif
-        extern int dm_linux_exit_menu_ready(void),dm_linux_try_menu_exit(void);
-#if !defined(DM_LINUX_GLES) && !defined(DM_LINUX_SOULKNIGHT)
-        if((Sint32)(now-exit_check_next)>=0||((buttons&~exit_previous)&3)){
-            exit_ready=dm_linux_exit_menu_ready();exit_check_next=now+100;
-        }
-        exit_previous=buttons;
-        int keyboard_owner=dm_linux_keyboard_active();
-        int exit_action=dm_linux_exit_menu_tick(window,exit_ready&&!keyboard_owner&&!!(flags&SDL_WINDOW_INPUT_FOCUS),buttons,keyboard_owner);
-        if(exit_action==2&&dm_linux_exit_menu_ready()){
-            if(!dm_linux_try_menu_exit())dm_linux_exit_menu_saving();
-        }
-#else
-        (void)exit_check_next;(void)exit_ready;(void)exit_previous;int exit_action=0;
-#endif
+        int exit_action=dm_title_exit_input(window,buttons,now,flags);
         if(exit_action){buttons=0;lx=ly=rx=ry=0;}
         int keyboard_consumed=dm_linux_keyboard_tick(window,buttons,lx,ly,now)||exit_action;
         if(keyboard_consumed){buttons=0;lx=ly=rx=ry=0;}
-        uint64_t scene_input=buttons|(uint64_t)(lx< -8192)<<48|(uint64_t)(lx>8192)<<49|
-            (uint64_t)(ly< -8192)<<50|(uint64_t)(ly>8192)<<51;
-        if(scene_input&~old_scene_input){int context=dm_linux_menu_scene_context();
-            scene_input_started=now;scene_repeat_next=now+300;
-            if(context==4||context==5)dm_linux_menu_scene_changed();}
-        /* The guest repeats held navigation without another physical edge.
-         * Refresh periodically and once after a long hold ends. */
-        if(scene_input&&(Sint32)(now-scene_repeat_next)>=0){
-            int context=dm_linux_menu_scene_context();scene_repeat_next=now+200;
-            if(context==4||context==5)dm_linux_menu_scene_changed();
-        }
-        if(old_scene_input&&!scene_input&&(Uint32)(now-scene_input_started)>=250){
-            int context=dm_linux_menu_scene_context();
-            if(context==4||context==5)dm_linux_menu_scene_changed();
-        }
-        old_scene_input=scene_input;
-        if(abs(rx)>8192||abs(ry)>8192)dm_linux_menu_scene_changed();
-        if(!keyboard_consumed&&auto_enabled&&(!auto_classic.done||(Sint32)(now-auto_rearm_next)>=0)){int activity=buttons||abs(lx)>8192||abs(ly)>8192||abs(rx)>8192||abs(ry)>8192;unsigned was_done=auto_classic.done;
-            /* A completed one-shot only needs a low-rate menu return check.
-             * Physical input is published every loop independently. */
-            if(was_done)auto_rearm_next=now+250;
-            dm_android_input_status sampled;dm_android_input_status_get(&sampled);
-            if(dm_auto_classic_input(&auto_classic,dm_linux_classic_target_mode(),now,activity,
-                (uint64_t)sampled.returned_state.sampling,sampled.returned_state.buttons,&buttons))
-                LOG("LINUX_AUTO_CLASSIC requested original_input=1 process_only=1");
-            if(!was_done&&auto_classic.done)LOG("LINUX_AUTO_CLASSIC reached original_target=classic stopped=1");
-            if(was_done&&!auto_classic.done)LOG("LINUX_AUTO_CLASSIC rearmed verified_main_menu=1 input_emitted=0");
-        }
+        buttons=dm_title_buttons(buttons,lx,ly,rx,ry,now,keyboard_consumed);
         int error=dm_android_input_publish_controller_actions(buttons,lx,ly,rx,ry);
         if (error) die("Linux SDL input publish: %d",error);
         SDL_Delay(5);

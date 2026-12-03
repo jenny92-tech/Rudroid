@@ -3,6 +3,7 @@
 // POS:    Linux test-process containment, independent of guest success/failure.
 #include "../host/dm.h"
 #include "memory_guard.h"
+#include "title_config.h"
 #include <stdatomic.h>
 #include <malloc.h>
 #include <sys/resource.h>
@@ -79,14 +80,13 @@ void dm_linux_memory_guard_allocation(uint64_t bytes,uint64_t live,unsigned kind
     uint64_t free_bytes=available_for(bytes);
     if(free_bytes<reserve||bytes>free_bytes-reserve)limit(free_bytes,bytes,live,kind);
 }
-int dm_linux_memory_guard_optional(uint64_t bytes) {
-    uint64_t free_bytes=available_for(bytes),headroom=16ull*1024*1024;
-#ifdef DM_LINUX_SOULKNIGHT
-    /* The title capture streams one RGB row through zlib after its explicitly
-     * budgeted readback allocation. Keep 4 MiB for that bounded scratch; the
-     * system reserve and every mandatory allocation check are unchanged. */
-    headroom=4ull*1024*1024;
+#ifndef DM_OPTIONAL_HEADROOM_MIB
+#define DM_OPTIONAL_HEADROOM_MIB 16
 #endif
+
+int dm_linux_memory_guard_optional(uint64_t bytes) {
+    uint64_t free_bytes=available_for(bytes);
+    const uint64_t headroom=DM_OPTIONAL_HEADROOM_MIB*1024ull*1024;
     return free_bytes>=reserve&&bytes<=free_bytes-reserve&&
         headroom<=free_bytes-reserve-bytes;
 }

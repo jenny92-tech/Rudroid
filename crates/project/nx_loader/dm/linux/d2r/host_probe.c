@@ -1,13 +1,13 @@
 // INPUT:  Linux-rewritten NSO modules and the shared ELF loader/gate implementation.
 // OUTPUT:  Original SDK/nnMain execution, thread checks and bring-up receipts.
 // POS:    Common guest bootstrap for CPU probes and the SDL/Vulkan executable.
-#include "../host/dm.h"
+#include "../../host/dm.h"
 #include <errno.h>
 #include <signal.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
-#include "../android/input_backend.h"
+#include "../../android/input_backend.h"
 static int headless_input_ready(void *opaque) { (void)opaque; return 1; }
 
 struct dm_flags g_flag;
@@ -79,6 +79,8 @@ int dm_linux_host_main(int argc, char **argv) {
     g_flag.dbg = getenv("DM_DBG") != NULL;
     g_flag.movie = getenv("DM_MOVIE") != NULL;
     const char *names[] = {"main", "sdk", "subsdk0"};
+    void dm_android_svc_set_program_id(uint64_t);
+    dm_android_svc_set_program_id(0x0100726014352000ull);
     load_modules(argv[1], names, 3);
     void guest_thread_init(void);
     guest_thread_init();

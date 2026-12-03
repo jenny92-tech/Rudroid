@@ -21,9 +21,10 @@ The native service adapts shared guest OS/NVN interfaces to Linux, SDL and Vulka
 | `DEVELOPMENT.md` | Runtime architecture, owned resources and diagnostic policy |
 | `PREPARE.zh-CN.md` | Private input preparation and installation |
 | `DISTRIBUTE.zh-CN.md` | Public/private package boundaries |
+| `d2r/`, `soulknight_ns/` | Build-specific host entry, registered services, frontend and graphics policy |
 | `devices/` | Reviewed profiles and installation path selection |
 | `Makefile`, `build.sh` | Native build targets and existing-container entry |
-| `build_revision.py`, `runtime_build.h`, `runtime_identity.py` | Source identity, embedded production marker and package validation |
+| `build_revision.py`, `d2r/runtime_build.h`, `runtime_identity.py` | Source identity, embedded production marker and package validation |
 | `package_runtime.py`, `package_preparer.py`, `device_release.py` | Explicit public source/software allowlists and private preparation selection |
 | `prepare_classic.py`, `prepare_game.py` | Preparation orchestration and verified resumable stages |
 | `classic_bundle.py`, `device_profiles.py`, `compact_classic.py` | Bundle, profile and resource contracts |

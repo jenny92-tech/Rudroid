@@ -17,8 +17,8 @@
 static void input_require(int error, const char *operation) {
     if (error) die("Android input %s failed error=%d (real host binding required)", operation, error);
 }
-#ifdef DM_LINUX_SOULKNIGHT
-void soul_resolution_tick(void);
+#ifdef DM_LINUX_HOST
+void dm_title_fullkey_sample(void);
 #endif
 HLE_FORCE("_ZN2nn3hid14InitializeNpadEv", "Android source binding/state initialization", void, h_hid_InitNpad, void) {
     input_require(dm_android_input_initialize_npad(), "InitializeNpad");
@@ -45,8 +45,8 @@ HLE_FORCE("_ZN2nn3hid12GetNpadStateEPNS0_16NpadFullKeyStateERKj", "Sample bound 
     if (!id) die("GetNpadState null ID");
     touch_game_tick();
     input_require(dm_android_input_read_npad(out, *id, 1), "GetNpadFullKeyState");
-#ifdef DM_LINUX_SOULKNIGHT
-    soul_resolution_tick();
+#ifdef DM_LINUX_HOST
+    dm_title_fullkey_sample();
 #endif
 }
 HLE_FORCE("_ZN2nn3hid12GetNpadStateEPNS0_17NpadHandheldStateERKj", "Sample bound Android logical actions with attachment/style filters", void, h_hid_GetHandheld, dm_android_npad_state *out, const uint32_t *id) {

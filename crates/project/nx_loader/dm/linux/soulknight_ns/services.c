@@ -4,8 +4,6 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <stdatomic.h>
-#include "aspect_policy.h"
-#include "resolution_policy.h"
 
 /* The host filesystem implements its own diagnostics and has no Horizon FSP
  * access-log service. Preserve original SetAllocator, but answer its SDK log
@@ -109,68 +107,4 @@ void soul_shared_font_check(void) {
         if(soul_font_state(type)!=1 || soul_font_address(type)!=address || soul_font_length(type)!=length)die("Shared font mapping lifetime/size mismatch");
     if(!address || length<12 || memcmp(address,"OTTO",4))die("Shared font actual OpenType bytes");
     LOG("SOUL_SHARED_FONT_CHECK passed actual immutable data and shared mapping for six types bytes=%zu",length);
-}
-
-/* Opt-in, source-bound request through this Unity player's own Screen API.
- * Static registration at main2314d34 binds Screen::SetResolution via the
- * RELATIVE slot4b258b0 to2312a30. Its managed caller12091c0 proves four int
- * arguments. No viewport/resource dimensions are patched behind Unity's back.
- * Run on the original nnMain thread, after player initialization; the engine
- * owns resize scheduling, dependent render targets and UI layout. */
-static void soul_resolution_dimensions(int *width,int *height) {
-    if(!soul_resolution_policy(getenv("DM_SOUL_ASPECT"),getenv("DM_SOUL_RENDER_SCALE"),width,height))
-        die("Soul Knight requires aspect 4:3/16:9 and render scale 1/.75/.5");
-}
-void soul_aspect_prepare(void) {
-    int width,height;soul_resolution_dimensions(&width,&height);
-    if(width*3!=height*4)return;
-    const char *enabled=getenv("DM_SOUL_LOW_RESOLUTION");if(!enabled||strcmp(enabled,"1"))return;
-    module_t *m=&g_mod[0];const uint64_t at=0x1f75eb0;
-    /* Called immediately after load/identity checks, before module init or SDK
-     * threads. Unity's Switch ApplyResolution rejects h/w !=9/16 here. Admit
-     * only the selected exact 4:3 mode in addition to original requests; keep resize
-     * flags, size limits, render-target rebuild and camera/UI notifications.
-     * x9 was the tolerance constant's address and is dead after its ldr. */
-    static const uint32_t expected[]={0x2a170108,0x1e204c20,0xbd463521,0x1e212000,
-        0x7a409904,0x54000061,0x2a1f03e0,0x14000026};
-    if(g_nmod!=3||strcmp(m->name,"main")||strcmp(m->build_id,"02242ae4e90dcf439210fe87f692de05")||
-       m->text_end<at+16||memcmp(m->base+at-16,expected,sizeof expected))die("Soul Knight aspect policy source differs");
-    long page=sysconf(_SC_PAGESIZE);if(page<=0||((uint64_t)page&((uint64_t)page-1)))die("Soul Knight aspect page size");
-    uint8_t *stub=MAP_FAILED;uint32_t branch=0;uintptr_t hints[]={(uintptr_t)m->base+m->size,(uintptr_t)m->base-(uintptr_t)page};
-    for(unsigned i=0;i<2;i++){
-        stub=mmap((void *)hints[i],(size_t)page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-        if(stub==MAP_FAILED)continue;
-        if(soul_aspect_branch((uintptr_t)m->base+at,(uintptr_t)stub,&branch))break;
-        if(munmap(stub,(size_t)page))die("Soul Knight aspect unused stub unmap");stub=MAP_FAILED;
-    }
-    if(stub==MAP_FAILED||!soul_aspect_stub_size((uint32_t *)stub,(uintptr_t)stub,(uintptr_t)m->base+at+4,(unsigned)width,(unsigned)height))die("Soul Knight aspect branch reach");
-    __builtin___clear_cache((char *)stub,(char *)stub+40);
-    if(mprotect(stub,(size_t)page,PROT_READ|PROT_EXEC))die("Soul Knight aspect stub seal");
-    void *site=m->base+at;void *site_page=(void *)((uintptr_t)site&~((uintptr_t)page-1));
-    if(mprotect(site_page,(size_t)page,PROT_READ|PROT_WRITE))die("Soul Knight aspect startup text prepare");
-    memcpy(site,&branch,4);__builtin___clear_cache((char *)site,(char *)site+4);
-    if(mprotect(site_page,(size_t)page,PROT_READ|PROT_EXEC))die("Soul Knight aspect startup text seal");
-    /* Process-lifetime RX stub; no live-code rewriting or RWX pages. */
-    LOG("SOUL_ASPECT_POLICY extra=%dx%d original_modes=preserved hook=1f75eb0 startup_before_guest_init=1",width,height);
-}
-void soul_resolution_tick(void) {
-    uint64_t soul_present_count(void);int soul_on_main_thread(void);
-    static _Atomic int requested;
-    const char *enabled=getenv("DM_SOUL_LOW_RESOLUTION");
-    if(atomic_load(&requested) || !enabled || strcmp(enabled,"1") || !soul_on_main_thread() || soul_present_count()<360)return;
-    int width,height;soul_resolution_dimensions(&width,&height);
-    /* Let Unity resize its cameras, targets and UI together. Presentation
-     * continues to fit the actual crop; it never stretches a 16:9 image. */
-    if(g_nmod!=3 || strcmp(g_mod[0].name,"main") || strcmp(g_mod[0].build_id,"02242ae4e90dcf439210fe87f692de05") || g_mod[0].text_end<=0x2312a40)die("Soul Knight resolution title identity");
-    static const uint8_t prologue[16]={0xf6,0x0f,0x1d,0xf8,0xf5,0x53,0x01,0xa9,0xf3,0x7b,0x02,0xa9,0xf3,0x03,0x03,0x2a};
-    void *entry=(uint8_t *)g_mod[0].base+0x2312a30;
-    void *registered=NULL;
-    if(g_mod[0].size<0x4b258b8)die("Soul Knight Screen API slot bounds");
-    memcpy(&registered,(uint8_t *)g_mod[0].base+0x4b258b0,sizeof registered);
-    if(registered!=entry)die("Soul Knight Screen API registration target differs");
-    if(memcmp(entry,prologue,sizeof prologue))die("Soul Knight Screen API prologue differs");
-    if(atomic_exchange(&requested,1))return;
-    LOG("SOUL_UNITY_RESOLUTION_REQUEST width=%d height=%d fullscreen_mode=1 refresh=0 original_main_thread=1 original_api=2312a30",width,height);
-    ((void (*)(int,int,int,int))entry)(width,height,1,0);
-    LOG("SOUL_UNITY_RESOLUTION_REQUEST returned; actual presentation extent still requires verification");
 }

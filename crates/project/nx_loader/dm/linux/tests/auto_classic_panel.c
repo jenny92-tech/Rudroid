@@ -1,7 +1,7 @@
 // INPUT: Synthetic 90447 panel snapshots, incomplete reads and concurrent changes.
 // OUTPUT: No automatic chord in menus/loading, unknown memory or mismatched HUDs.
 // POS: Host input-routing regression; no proprietary files or input devices.
-#include "auto_classic_panel.h"
+#include "d2r/auto_classic_panel.h"
 #include <assert.h>
 #include <stdio.h>
 static unsigned char memory[8192];static int changing,reads;

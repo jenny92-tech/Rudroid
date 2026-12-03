@@ -15,6 +15,9 @@
 #include "nvn_vk_counter_plan.h"
 #include "nvn_vk_counter_deferred.h"
 #include "nvn_vk_classic_plan.h"
+#ifdef DM_LINUX_HOST
+#include "../../linux/title_config.h"
+#endif
 #include "nvn_vk_menu_scene.h"
 #include "nvn_vk_pipeline_store.h"
 #include "nvn_translation_sync.h"
@@ -956,11 +959,13 @@ static void backend_init(void) {
     fprintf(stderr,"[nvn-vulkan] INDEX_CAPS full_uint32_supported=%u full_uint32_enabled=%u max_device_index=%u\n",
         available.fullDrawIndexUint32,enabled.fullDrawIndexUint32,
         G.properties.limits.maxDrawIndexedIndexValue);
+#if !defined(DM_LINUX_HOST) || defined(DM_CLASSIC_RENDER_PROFILE)
     G.classic_available=G.classic_cull=getenv("DM_CLASSIC_RENDER_CULL")&&!strcmp(getenv("DM_CLASSIC_RENDER_CULL"),"1");
     G.classic_freeze_queries=G.classic_available&&getenv("DM_CLASSIC_HD_TERRAIN_FREEZE")&&!strcmp(getenv("DM_CLASSIC_HD_TERRAIN_FREEZE"),"1");
     G.classic_memo_available=G.classic_memo=G.classic_available&&getenv("DM_CLASSIC_PLAN_MEMO")&&!strcmp(getenv("DM_CLASSIC_PLAN_MEMO"),"1");
     G.classic_effects_available=G.classic_available&&getenv("DM_CLASSIC_ALLOW_HD_EFFECT_FREEZE")&&!strcmp(getenv("DM_CLASSIC_ALLOW_HD_EFFECT_FREEZE"),"1");
     G.classic_freeze_effects=G.classic_effects_available&&getenv("DM_CLASSIC_HD_EFFECT_FREEZE")&&!strcmp(getenv("DM_CLASSIC_HD_EFFECT_FREEZE"),"1");
+#endif
     G.pass_stats=getenv("DM_PASS_STATS") && !strcmp(getenv("DM_PASS_STATS"),"1") && available.pipelineStatisticsQuery;
     enabled.pipelineStatisticsQuery=G.pass_stats;
     fprintf(stderr,"[nvn-vulkan] PASS_STATS_CAPS requested=%d supported=%u enabled=%d\n",
@@ -1018,7 +1023,9 @@ static void backend_init(void) {
 #ifdef DM_LINUX_HOST
     {const char *census=getenv("DM_LINUX_DRAW_CENSUS");G.draw_census_available=census&&!strcmp(census,"1");}
     {const char *batch=getenv("DM_LINUX_INDEXED_SPRITES");G.indexed_batch_enabled=G.indexed_batch_available=batch&&!strcmp(batch,"1");}
+#ifdef DM_CLASSIC_RENDER_PROFILE
     {const char *cached=getenv("DM_LINUX_STATIC_MENU");G.menu_scene_enabled=cached&&!strcmp(cached,"1");}
+#endif
     {const char *batch=getenv("DM_LINUX_QUAD_BATCH");G.quad_batch_available=batch&&!strcmp(batch,"1");}
     {const char *verify=getenv("DM_LINUX_QUAD_KEY_VERIFY");G.quad_key_verify=verify&&!strcmp(verify,"1");}
     {const char *batch=getenv("DM_LINUX_QUAD_BATCH_SPRITES");G.sprite_batch_available=G.quad_batch_available&&batch&&!strcmp(batch,"1");}
@@ -1163,7 +1170,7 @@ void mtl_pool_add_flags(const void *mem,uint64_t size,uint32_t flags) {
     for(int i=0;i<G.npool;i++) if(G.pools[i].guest==mem) die("duplicate memory pool",(long long)(uintptr_t)mem);
     if(G.linux_shared_pools)for(int i=0;i<G.npool;i++)if((uintptr_t)mem<(uintptr_t)G.pools[i].guest+G.pools[i].size&&
         (uintptr_t)G.pools[i].guest<(uintptr_t)mem+size)die("overlapping Linux shared pools",size);
-#ifdef DM_LINUX_SOULKNIGHT
+#ifdef DM_LINUX_WIDE_ALIAS
     /* A new handle can still overlap an existing pool. Only unowned storage
      * may change backing before publication; live pools keep their mapping. */
     int fresh=1;

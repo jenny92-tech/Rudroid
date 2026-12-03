@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import classic_frontend_gate as frontend
 import classic_resource_gate as gate
-import classic_resource_94012 as gate94012
+from d2r import classic_resource_94012 as gate94012
 try:
     import unicorn as uc
     from unicorn import arm64_const as arm

@@ -193,7 +193,7 @@ def prepare(modules, out, compiler, buffer_pool_mib=None, texture_pool_mib=None,
     modules, out = modules.resolve(), out.resolve()
     if out.exists() or modules in out.parents or out in modules.parents:
         raise ValueError('choose a nonexistent, separate module output directory')
-    policy = (HERE / ('native_hd_94012.h' if game_build == '94012' else 'native_hd_policy.h')).read_text()
+    policy = (HERE / ('d2r/native_hd_94012.h' if game_build == '94012' else 'd2r/native_hd_policy.h')).read_text()
     build = re.search(r'#define DM_NATIVE_HD_BUILD "([0-9a-f]{32})"', policy)[1]
     definitions = dict(re.findall(r'^#define (DM_NATIVE_HD_\w+) (0x[0-9a-f]+)u$', policy, re.M))
     required = dict(BUILD_ID=build, LINUX_TLS_OFFSET_IDX='8',
@@ -237,7 +237,7 @@ def prepare(modules, out, compiler, buffer_pool_mib=None, texture_pool_mib=None,
     with tempfile.TemporaryDirectory(prefix='d2r-native-hd-tool-') as temporary:
         tool = Path(temporary) / 'patch'
         subprocess.run([compiler_path, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-Wno-misleading-indentation', *(['-DDM_LINUX_GAME_94012'] if game_build == '94012' else []), str(HERE / 'native_hd_patch.c'), '-o', str(tool)], check=True)
+                        '-Wno-misleading-indentation', *(['-DDM_LINUX_GAME_94012'] if game_build == '94012' else []), str(HERE / 'd2r/native_hd_patch.c'), '-o', str(tool)], check=True)
         pending = out / 'main.native-next.bin'
         result = subprocess.check_output([str(tool), str(out / 'main.patched.bin'), str(pending)], text=True)
         report = json.loads(result)
@@ -258,10 +258,10 @@ def prepare(modules, out, compiler, buffer_pool_mib=None, texture_pool_mib=None,
         pending.replace(out / 'main.patched.bin')
     report.update(complete=True, build_id=build, game_build=game_build, classic_graphics_policy=graphics_policy, compiler=compiler_version, tool_sha256=tool_hash,
                   source_files=files, source_sha256={p.name: digest(p) for p in
-                    (Path(__file__), HERE / 'native_hd_patch.c', HERE / 'native_hd_policy.h', HERE / 'terrain_resolution.py',
+                    (Path(__file__), HERE / 'd2r/native_hd_patch.c', HERE / 'd2r/native_hd_policy.h', HERE / 'terrain_resolution.py',
                      HERE / 'classic_resource_gate.py', HERE / 'classic_resource_gate.S.in',
                      HERE / 'classic_frontend_gate.py', HERE / 'classic_frontend_gate.S.in',
-                     HERE / 'native_hd_94012.h', HERE / 'classic_resource_94012.py')},
+                     HERE / 'd2r/native_hd_94012.h', HERE / 'd2r/classic_resource_94012.py', HERE / 'd2r/classic_resource_90447.py')},
                   output_files={name: dict(bytes=(out/name).stat().st_size, sha256=digest(out/name)) for name in files},
                   input_unchanged=all(digest(modules/n) == r['sha256'] for n, r in files.items()),
                   requires_runtime_native_hd_validator=True, quality_policy='classic-only native HD submission experiment',

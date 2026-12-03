@@ -1,7 +1,7 @@
 // INPUT: Every format-6 mask and original-world/loading/admission transitions.
 // OUTPUT: No world-update freeze survives a frame without the classic world.
 // POS: Host regression for the observed respawn loading stall; no game data.
-#include "../native_hd_gate.h"
+#include "../d2r/native_hd_gate.h"
 #include <assert.h>
 #include <stdio.h>
 int main(void){

@@ -11,7 +11,10 @@
 #include <unistd.h>
 #include <sched.h>
 #include <time.h>
-#ifdef DM_LINUX_SOULKNIGHT
+#ifdef DM_LINUX_HOST
+#include "../linux/title_config.h"
+#endif
+#ifdef DM_LINUX_WIDE_ALIAS
 #include "../linux/alias_private_pools.h"
 #include "../linux/memory_guard.h"
 static DmLinuxAliasBacking g_alias_backing={.fd=-1};
@@ -89,7 +92,11 @@ static int permission_remove_range(uint64_t begin, uint64_t end, int apply, unsi
 static size_t g_reserve;           // 实际预留大小（逐档降级后成功的值） | Actual reserved size (the value that succeeded after stepping down)
 static uint8_t *g_as;              // ASLR 区基址 = 整块 | ASLR region base = the whole block
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
+#ifdef DM_LINUX_HOST
+static uint64_t g_android_program_id;
+#else
 static uint64_t g_android_program_id = 0x0100726014352000ull;
+#endif
 void dm_android_svc_set_program_id(uint64_t program_id) {
     if (!program_id || g_as || g_nmod) die("Android program ID must be selected before loading");
     g_android_program_id = program_id;
@@ -134,13 +141,13 @@ int dm_guest_heap_copy(uint64_t address,void *output,size_t size) {
 static uint8_t *g_alias; static size_t g_alias_cap;
 static uint8_t *g_stack; static size_t g_stack_cap;
 
-#ifdef DM_LINUX_SOULKNIGHT
+#ifdef DM_LINUX_WIDE_ALIAS
 static void mem_init_once(void) {
 #else
 static void mem_init(void) {
 #endif
     if (g_as) return;
-#ifdef DM_LINUX_SOULKNIGHT
+#ifdef DM_LINUX_WIDE_ALIAS
     const size_t start=72ull<<30,step=1ull<<30,limit=72ull<<30;
 #else
     const size_t start=5ull<<30,step=128ull<<20,limit=4864ull<<20;
@@ -157,7 +164,7 @@ static void mem_init(void) {
         int err = errno; LOG("【红】reserve %zu MiB: mmap 失败 errno=%d (%s)，降档重试", sz >> 20, err, strerror(err));
         if (sz == limit) die("reserve guest AS: 试过 %zu–%zu MiB，全部失败", limit >> 20, start >> 20);
     }
-#ifdef DM_LINUX_SOULKNIGHT
+#ifdef DM_LINUX_WIDE_ALIAS
     // [0,1) GiB TLS/IO, [1,65) alias, [65,67) stacks, [67,71) heap.
     // Only pages subsequently mapped by guest SVCs are committed.
     g_alias = g_as + (1ull << 30); g_alias_cap = 64ull << 30;
@@ -195,7 +202,7 @@ static void mem_init(void) {
 #endif
     LOG("guest AS %p +%zu MiB（降档后实际预留 %zu MiB）  heap %p alias %p stack %p", g_as, g_reserve >> 20, g_reserve >> 20, g_heap, g_alias, g_stack);
 }
-#ifdef DM_LINUX_SOULKNIGHT
+#ifdef DM_LINUX_WIDE_ALIAS
 static void mem_init(void) {
     /* Filesystem setup can block. Another guest SVC must not observe g_as
      * before the disjoint regions and optional backing are fully prepared. */
@@ -218,7 +225,7 @@ static void mem_init(void) {
 // （公开仓库，另见下面 dm_guest_heap_stat）。实测多给的量一比一变成主堆余量（138 → 649 MB），游戏划走的不跟着变；
 // 没碰过的堆页不计入常驻内存，余量真被用掉时常驻才涨。堆区上限是预留里的 4 GB（mem_init），3728 MB 放得下；再加要先动预留。
 // 取 +512 而不是更大：给 6 GB 内存的机型留余地，真机上限有读数后再定。
-#ifdef DM_LINUX_SOULKNIGHT
+#ifdef DM_LINUX_WIDE_ALIAS
 /* Called only for a fresh, unpublished non-overlapping NVN pool. The same
  * lock serializes physical commits/decommits and their private byte ledger. */
 void dm_linux_alias_ram_pool(const void *memory,uint64_t size,uint32_t flags) {
@@ -254,10 +261,16 @@ static module_t *mod_named(const char *n) { for (int i = 0; i < g_nmod; i++) if 
 static _Atomic unsigned long long g_gheap_last[3];
 int dm_guest_heap_stat(unsigned long long *total_mb, unsigned long long *free_mb, unsigned long long *maxblk_kb) {
     module_t *mm = mod_named("main"), *ms = mod_named("sdk"); if (!mm || !ms || !g_heap_cur) return 0;
+#ifdef DM_LINUX_HOST
+    extern int dm_title_allocator_stat(module_t *,module_t *,uint64_t *,uint64_t *) __attribute__((weak));
+    uint64_t fr,mx;
+    if (!dm_title_allocator_stat || !dm_title_allocator_stat(mm,ms,&fr,&mx)) return 0;
+#else
     // The D2R heap-object offsets below are not Soul Knight diagnostics.
     if (strcmp(mm->build_id,"c5e0c2db39a8d8a3ae2d5dfaaa68e16e")) return 0;
     uint8_t *al = mm->base + 0x32137a0; if (!al[0]) return 0;   // 首字节 = 已初始化（sdk+0x2f9898 写） | First byte = initialized (written by sdk+0x2f9898)
     uint64_t fr = ((uint64_t (*)(void *))(ms->base + 0x2f9d78))(al), mx = ((uint64_t (*)(void *))(ms->base + 0x2f9dbc))(al);
+#endif
     *total_mb = g_heap_cur >> 20; *free_mb = fr >> 20; *maxblk_kb = mx >> 10;
     g_gheap_last[0] = *total_mb; g_gheap_last[1] = *free_mb; g_gheap_last[2] = *maxblk_kb; return 1;
 }
@@ -267,8 +280,8 @@ void dm_guest_heap_last(unsigned long long v[3]) { for (int i = 0; i < 3; i++) v
 #if defined(DM_LINUX_HOST) && defined(DM_LINUX_GFX) && defined(DM_LINUX_HEAP_PROBE)
 #include "../linux/guest_heap_probe.inc"
 #endif
-#if defined(DM_LINUX_HOST) && defined(DM_LINUX_GFX) && defined(DM_LINUX_GAME_94012)
-#include "../linux/cpu_pool_trim.inc"
+#ifdef DM_TITLE_AFTER_ALLOCATE
+void DM_TITLE_AFTER_ALLOCATE(void);
 #endif
 HLE_FORCE("_ZN2nn3mem17StandardAllocator8AllocateEmm", "照原版分配，只在返回空时报红（原版调用方多处不判空）", void *, hle_stdalloc_allocate, void *self, size_t size, size_t align) {
     // Resolve the original definition in this SDK, never a D2R SDK offset.
@@ -280,8 +293,8 @@ HLE_FORCE("_ZN2nn3mem17StandardAllocator8AllocateEmm", "照原版分配，只在
         if (!orig) die("Original SDK StandardAllocator::Allocate missing");
     }
     void *p = orig(self, size, align);
-#if defined(DM_LINUX_HOST) && defined(DM_LINUX_GFX) && defined(DM_LINUX_GAME_94012)
-    cpu_pool_trim_tick();
+#ifdef DM_TITLE_AFTER_ALLOCATE
+    DM_TITLE_AFTER_ALLOCATE();
 #endif
 #if defined(DM_LINUX_HOST) && defined(DM_LINUX_GFX) && defined(DM_LINUX_HEAP_PROBE)
     heap_probe_after_allocate(self,p,size,__builtin_return_address(0));
@@ -329,7 +342,7 @@ int dm_linux_guest_heap_migration_ready(uint64_t address,uint64_t size) {
  * policy; both storage paths now share the same guest-visible ledger. */
 static int physical_host_change(uint64_t base, size_t size, int commit) {
     void *address = (void *)(uintptr_t)base;
-#ifdef DM_LINUX_SOULKNIGHT
+#ifdef DM_LINUX_WIDE_ALIAS
     if (g_alias_backing.fd >= 0) {
         int rc;
         pthread_mutex_lock(&g_alias_pools_lock);
@@ -782,8 +795,8 @@ static uint64_t soul_svc_dispatch_body(int num, uint64_t *regs, uint64_t orig_ad
                                                  // 「可用总量」那一格直接是池总量，所以游戏启动设堆仍要从整池起按 2 MB 往下减到 池 − 映像（约 34 次被拒）——这是原版在真机上的走法，不是我们的口径错
                                                  // The "total available" field is simply the pool total, so at startup the game still has to step down from the whole pool by 2 MB at a time until pool - image (about 34 refusals) when setting its heap -- this is how the original behaves on the real device, not a mistake in our accounting
         case I_SysResTotal:
-#ifdef DM_LINUX_SOULKNIGHT
-            v=0x1000000;
+#ifdef DM_SYSTEM_RESOURCE_BYTES
+            v=DM_SYSTEM_RESOURCE_BYTES;
 #else
             v=0x2000000;
 #endif

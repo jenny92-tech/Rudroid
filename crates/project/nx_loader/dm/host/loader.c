@@ -18,7 +18,7 @@
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
 #include "../android/relr.h"
 #ifdef DM_LINUX_HOST
-#include "../linux/native_hd_policy.h"
+#include "../linux/title_hooks.h"
 #endif
 #endif
 
@@ -184,13 +184,7 @@ static void force_check(void) {
     for (unsigned i = 0; i < g_nforce; i++)
         if (!g_force_hits[i]) {
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
-            #ifdef DM_LINUX_SOULKNIGHT
-            /* This title links a different SDK; unused shared handlers are
-             * allowed, while every real unresolved import still fails. */
-            {unused++;continue;}
-#else
             if (g_probe_allow_unused_force) { unused++; continue; }
-#endif
 #endif
             LOG("强制接管条目无任何引用：%s", g_force[i].name); bad = 1;
         }
@@ -499,12 +493,7 @@ static void map_image(module_t *m, const char *dir) {
     uint64_t po = m->patch_off & ~0x3FFFull;
     if (mprotect(m->base + po, m->size - po, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);
 #ifdef DM_LINUX_HOST
-    if(!strcmp(m->name,"main")&&!strcmp(m->build_id,DM_NATIVE_HD_BUILD)&&dm_native_hd_control(m->base,m->size)){
-        if(!dm_native_hd_validate(m->base,m->size))die("native HD trailer validation failed");
-        uint32_t control=dm_native_hd_control(m->base,m->size);
-        if(mprotect(m->base+control,DM_NATIVE_HD_PAGE,PROT_READ|PROT_WRITE))die("native HD data page mprotect");
-        LOG("LINUX_NATIVE_HD_DATA offset=%#x bytes=%u executable=0 key_page_writable=0",control,DM_NATIVE_HD_PAGE);
-    }
+    dm_title_module_mapped(m);
 #endif
 }
 #endif

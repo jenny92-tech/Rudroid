@@ -22,17 +22,14 @@ root callbacks; those exact frontend metadata files remain readable across the h
 import hashlib
 import struct
 from classic_frontend_gate import frontend_gate_patches
+from d2r import classic_resource_90447, classic_resource_94012
+# Existing desktop inspection callers use the default (90447) constants.
+from d2r.classic_resource_90447 import (
+    POLICY, FILE_SITE, WIDGET_SITES, LOOKUP, PREVIEW_SITE, PREVIEW_CHILDREN,
+    DESCRIPTOR_SITE, DESCRIPTOR_SKIP, DESCRIPTOR_ZERO, DESCRIPTOR_NONZERO,
+    BRANCH_FIXUPS, CONTEXT,
+)
 
-POLICY = 'classic-resource-gate-90447-v3'
-FILE_SITE = 0xC7D7C0
-WIDGET_SITES = (0xA3F5F8, 0xA3F608)
-LOOKUP = 0x98AAE4
-PREVIEW_SITE = 0x9AD8E0
-PREVIEW_CHILDREN = 0x9ADEA8
-DESCRIPTOR_SITE = 0x1546170
-DESCRIPTOR_SKIP = 0x1546010
-DESCRIPTOR_ZERO = 0x1546174
-DESCRIPTOR_NONZERO = 0x1546198
 TEMPLATE_BASE = 0x3293000
 WIDGET_OFFSET = 0x360
 PREVIEW_OFFSET = 0x460
@@ -48,13 +45,6 @@ FRONTEND_TRANSITION_METADATA_94012 = (
     'env/vis/ui_frontend_act4_vignette.json',
     'env/vis/ui_frontend_act5_vignette.json',
 )
-BRANCH_FIXUPS = ((0x120, FILE_SITE + 4),
-                 (0x41C, LOOKUP),
-                 (0x4B0, PREVIEW_CHILDREN),
-                 (0x4C0, PREVIEW_SITE + 4),
-                 (0x54C, DESCRIPTOR_SKIP),
-                 (0x56C, DESCRIPTOR_ZERO),
-                 (0x570, DESCRIPTOR_NONZERO))
 PRESERVED_PREFIXES = ('global/ui/', 'global/sfx/', 'global/music/', 'global/video/',
                       'global/excel/', 'global/palette/', 'global/textures/',
                       'shaders/', 'local/', 'ui/', 'env/weather/',
@@ -68,28 +58,6 @@ WIDGET_TYPES = ('Camera3DWidget', 'PlayerLoaderWidget', 'PlayerMoverWidget')
 COUNTERS = ('total', 'non_hd', 'hd_infrastructure', 'hd_world', 'denied',
             'widget_seen', 'widget_denied', 'preview_seen', 'preview_skipped',
             'descriptor_seen', 'descriptor_skipped')
-
-# Guard the open prologue, its allocation-free failure path, and both nullable
-# JSON-factory lookup paths and child insertion. All checks precede any write.
-CONTEXT = (
-    (FILE_SITE, 'fc4fbea9fd7b01a9fd430091ffc30cd1e20300aa21608052e0730091f3730091'),
-    (0xC99BF0, 'f40300aae00302aae1031f2af50303aaf08eff97a00200f9c00700b4080040f9081d40f900013fd6f50300aa9a420591'),
-    (0xC99D00, 'fd7b45a9f44f44a9f65743a9f85f42a9fa6741a9fc6fc6a8c0035fd6'),
-    (0xA3F5F0, 'a8006037401140f93b2dfd97a00000b5f2ffff1740610091372dfd97e0fdffb4a80640f9f60300aaa90240b9090400342a05098bcb2d8c52abadac72ac028052'),
-    (0xA3FEAC, '95fdff97800000b4e10300aae00314aa8eccff97e82f40f9'),
-    (0x9AD8C0, 'ff0302d1fc6f02a9fa6703a9f85f04a9f65705a9f44f06a9fd7b07a9fdc30191088c4eb9f30300aa1f0d0071e82d0054a99300b0291130918a0000102b7968784a090b8b40011fd660464dbd2800805261e23491614a4dbd62220291688e0eb9608640b9271ef697604a0eb94130f697'),
-    (0x9ADEA8, '6842413908020034683240f9c80100b4732e40f914f17dd30400001473220091942200f100010054600240f90840413968ffff34080040f9080d40f900013fd6f7ffff17fd7b47a9f44f46a9f65745a9f85f44a9fa6743a9fc6f42a9ff030291c0035fd6'),
-    # Class-selection transitions already treat an absent preview as complete.
-    (0x73A14C, '1f00017128060054'),
-    (0x73A214, '20008052fd7b41a9f44fc2a8c0035fd6'),
-    # Mixed descriptor tables retain their shared file/JSON parse. The entry
-    # gate runs before persistent descriptor allocation or inline thumbnail decode.
-    (0x1546154, '7f0109ebc00100546c6100916d1140f96bbd40397f011c72b5018c9a4a010035eb0308aa7f0109eb010500542e000014eb0308aa7f0109eb81feff54f5031faa0affff344b050a8b6ced7cd3eb0308aa'),
-    (0x1546008, '568b00f916d900d0e8cf40f90a0380529c630091e99341b928210a9b900e8dd2b0aeadf2c2a47414d0a47414834e8ed2'),
-    (0x1546850, '086941f93f7d00a9880000b5e8d800f0006541f9ea2e0094e8d800f008c1079118210091e00318aaf70308aa61721294e00240f901018052e2031baa55251294f70300aae00318aa62721294f8220091e2e30191ff0200f9e00318aae10315aaa5dbba97'),
-    (0x1546F48, 'e83340b95fa303390886ff34e01740f97e6d1294a085ffb4e82740b9480704390804008b18fd42d3f85b01f9488b40f9f70300aa552304911f0118eb6801005462010054e00315aae10318aa3e2e009448a750a90001098b0801188b020100cbe1031f2a616d1294588b00f9408740f9e1c30a91e30317aae21740f9db431294'),
-    (0x1545D64, '080040f9080940f90130a052020280521530a05200013fd6f40300aa'),
-)
 
 # Generated only from our companion assembly source, not copied guest code.
 # Retain an assembler-free desktop preparer; tests compare this with assembled
@@ -145,11 +113,10 @@ def prepare_resource_gate(image, mode=3, frontend=False, game_build="90447"):
     if game_build not in ('90447', '94012'):
         raise ValueError('unsupported classic resource build')
     if game_build == '94012':
-        import classic_resource_94012
         profile = vars(classic_resource_94012)
         magic, sites, patch_off = b'D2RHD940', 3, 0x3220000
     else:
-        profile = globals()
+        profile = vars(classic_resource_90447)
         magic, sites, patch_off = b'D2RHD904', 8, 0x3070000
     POLICY, FILE_SITE, WIDGET_SITES, LOOKUP, PREVIEW_SITE, PREVIEW_CHILDREN, DESCRIPTOR_SITE, DESCRIPTOR_SKIP, DESCRIPTOR_ZERO, DESCRIPTOR_NONZERO, BRANCH_FIXUPS, CONTEXT = (profile[k] for k in
         ('POLICY', 'FILE_SITE', 'WIDGET_SITES', 'LOOKUP', 'PREVIEW_SITE', 'PREVIEW_CHILDREN', 'DESCRIPTOR_SITE', 'DESCRIPTOR_SKIP', 'DESCRIPTOR_ZERO', 'DESCRIPTOR_NONZERO', 'BRANCH_FIXUPS', 'CONTEXT'))

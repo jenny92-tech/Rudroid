@@ -1,7 +1,7 @@
 // INPUT: Explicit computer-prepared owned-content manifest and loaded main build.
 // OUTPUT: Offline AOC index 1 only for the verified 94012 package and executable.
 // POS: Linux service backend; no store, network, key access or implicit ownership.
-#include "../host/hle.h"
+#include "../../host/hle.h"
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
