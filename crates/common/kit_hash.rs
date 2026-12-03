@@ -118,7 +118,7 @@ fn walk_dir(root: &Path, dir: &Path, walk: &mut WorkspaceWalk) -> std::io::Resul
             // Independent projects track their own Release inputs.
             if entry.path() == root.join("project/nx_loader")
                 || entry.path() == root.join("project/wine_loader")
-                || entry.path() == root.join("project/handheld_lab")
+                || entry.path() == root.join("project/handheld_probe")
             {
                 continue;
             }

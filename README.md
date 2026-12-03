@@ -6,6 +6,8 @@ For a desktop Mono game, use the [offline tools](tools/README.md#桌面-unity-�
 to check and prepare its files. On the handheld, run `unityloader <config.toml>`
 with the [ARM64 Mono runtime](crates/docs/UNITY-MONO.md) enabled.
 
+[掌机探针 · 模拟按键、截图录屏、性能诊断](crates/project/handheld_probe/README.md) (Handheld Probe).
+
 The [Je-Wine project](crates/project/wine_loader/README.md) supplies Launcher Pack’s Windows compatibility runtime.
 
 The independent [nx_loader project](crates/project/nx_loader/README.md) hosts the ARM64 Linux NS runtime and offline preparation for D2R and Soul Knight NS. It uses Make and its [own license](crates/project/nx_loader/LICENSE).

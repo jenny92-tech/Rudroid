@@ -1,6 +1,6 @@
 // INPUT: Linux input class and evdev device nodes.
 // OUTPUT: Sorted event inventory and a verified nonblocking reader.
-// POS: Shared synchronous C ABI for owner-operated Wine and Handheld Lab.
+// POS: Shared synchronous C ABI for owner-operated Wine and Handheld Probe.
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, OpenOptions};
 use std::io;

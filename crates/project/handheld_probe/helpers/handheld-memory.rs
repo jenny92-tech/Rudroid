@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC-BY-NC-SA-4.0
 // INPUT:  /proc/meminfo from the Linux proc-memory capability.
 // OUTPUT: Kernel KiB counters present in a successful snapshot.
-// POS:    Optional native measurement provider for handheld_lab diagnostics.
+// POS:    Optional native measurement provider for handheld_probe diagnostics.
 use rudroid_linux_proc_memory::MemInfo;
 
 fn main() {

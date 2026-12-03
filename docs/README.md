@@ -3,7 +3,7 @@
 | 内容 | 唯一入口 |
 |---|---|
 | 用途、源码导航 | [README](../README.md)、[AGENTS](../AGENTS.md)、[workspace](../crates/AGENTS.md) |
-| 掌机按键、触摸、截图与录屏测试 | [handheld_lab](../crates/project/handheld_lab/README.md) |
+| 掌机探针 · 模拟按键、截图录屏、性能诊断 | [handheld_probe](../crates/project/handheld_probe/README.md) |
 | Windows 兼容运行器与组件构建 | [Je-Wine](../crates/project/wine_loader/README.md) |
 | D2R、元气骑士 NS 运行时与离线准备 | [nx_loader](../crates/project/nx_loader/README.zh-CN.md)、[独立构建](../crates/project/nx_loader/dm/linux/BUILD.md) |
 | 构建、验证、交付 | [BUILD-DOCKER](../BUILD-DOCKER.md) |

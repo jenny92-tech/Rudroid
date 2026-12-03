@@ -7,4 +7,4 @@ publish = false
 
 [[example]]
 name = "handheld-memory"
-path = "../../../project/handheld_lab/helpers/handheld-memory.rs"
+path = "../../../project/handheld_probe/helpers/handheld-memory.rs"

@@ -1,4 +1,6 @@
-# Handheld Lab
+# 掌机探针 · 模拟按键、截图录屏、性能诊断
+
+Handheld Probe 的主入口是 `crates/project/handheld_probe/devtools`。旧脚本可继续从 `crates/project/handheld_lab/devtools` 调用。
 
 The host streams a POSIX probe over the selected transport. Run `devtools probe` to list available providers on that device and session. Python 3 is required only on the host. The Linux helpers use evdev, uinput and framebuffer when available. Build them for the target with `sh helpers/build-input-helper.sh OUTPUT` and install them in a private executable directory. The SSH, Docker and local transports retain the existing Pack controller conventions.
 

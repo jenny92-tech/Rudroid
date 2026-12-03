@@ -61,7 +61,7 @@ Rudroid 的可执行入口分三类，**先查本表再动手**；禁止为同�
 
 | 入口 | 用途 |
 |---|---|
-| [handheld_lab/devtools](../crates/project/handheld_lab/README.md) | 已授权设备的测试手柄、显示探测、截图和 Pack 录屏后端 |
+| [handheld_probe/devtools](../crates/project/handheld_probe/README.md) | 已授权设备的测试手柄、显示探测、截图和 Pack 录屏后端 |
 | `rudroid-unity-loader` / 掌机名 `unityloader` | 正式启动；`--check` 只验 kit 拓扑（+ 通用 config）；run 才跑引擎校验 |
 | `--graphics-features` | 查询运行库图形能力 token（不启动游戏） |
 | `--probe-vulkan` | 有界原生 Vulkan 预检（不加载游戏、不报游戏帧） |
@@ -107,7 +107,7 @@ Rudroid 的可执行入口分三类，**先查本表再动手**；禁止为同�
 
 `docker-rust.sh proc-memory-asm` regenerates the NX C-only build input from the shared Rust reader. See [build instructions](../BUILD-DOCKER.md).
 
-Handheld Lab `snapshot` and `diagnose` collect read-only device counters. The fixed Docker action `handheld-memory` builds the optional developer probe that shares Linux proc-memory with Unity/NX. See the [Handheld Lab guide](../crates/project/handheld_lab/README.md#read-only-diagnostics).
+Handheld Probe `snapshot` and `diagnose` collect read-only device counters. The fixed Docker action `handheld-memory` builds the optional developer probe that shares Linux proc-memory with Unity/NX. See the [Handheld Probe guide](../crates/project/handheld_probe/README.md#read-only-diagnostics).
 
 `bash crates/scripts/docker-rust.sh evdev` produces the shared Rust evdev C ABI
 for the Je-Wine launcher and the standalone handheld-event observer.

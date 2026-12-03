@@ -6,5 +6,5 @@ callback strings and transfers an opened fd to the caller. Device selection,
 timeouts, process ownership and input decoding belong to the caller.
 
 Build with the fixed Rust wrapper's `evdev` action. Je-Wine loads the shared
-object from its executable runtime mount. Standalone Handheld Lab links the
+object from its executable runtime mount. Standalone Handheld Probe links the
 static library so it can install a single `handheld-event` binary.
