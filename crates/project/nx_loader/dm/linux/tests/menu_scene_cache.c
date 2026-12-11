@@ -58,32 +58,32 @@ int main(void){
     /* Settings -> the same main menu redraws once to remove Settings paint;
      * opening again reuses that refreshed scene. A graphics edit still warms. */
     uint64_t epoch=9;
-    nvn_menu_scene_context(&cache,1,3,2,9,&epoch);
+    nvn_menu_scene_context(&cache,1,3,2,9,&epoch,0);
     assert(plan(33,&cache)==NVN_MENU_REUSE);
-    nvn_menu_scene_context(&cache,1,2,3,9,&epoch);
+    nvn_menu_scene_context(&cache,1,2,3,9,&epoch,0);
     assert(plan(34,&cache)==NVN_MENU_WARM);
     assert(plan(35,&cache)==NVN_MENU_REUSE);
-    nvn_menu_scene_context(&cache,1,3,2,9,&epoch);
+    nvn_menu_scene_context(&cache,1,3,2,9,&epoch,0);
     assert(plan(36,&cache)==NVN_MENU_REUSE&&!omit[ui_draw]&&!omit[event]);
     images[1].serial=10;assert(plan(37,&cache)==NVN_MENU_WARM);
     for(unsigned frame=38;frame<=42;frame++)plan(frame,&cache);
-    nvn_menu_scene_context(&cache,1,2,3,10,&epoch);
+    nvn_menu_scene_context(&cache,1,2,3,10,&epoch,0);
     assert(epoch==10&&plan(43,&cache)==NVN_MENU_WARM);
-    nvn_menu_scene_context(&cache,0,1,2,10,&epoch);
+    nvn_menu_scene_context(&cache,0,1,2,10,&epoch,0);
     assert(!cache.signature&&!cache.stable);
-    nvn_menu_scene_context(&cache,1,4,3,10,&epoch);
+    nvn_menu_scene_context(&cache,1,4,3,10,&epoch,0);
     assert(cache.dynamic_geometry&&plan(44,&cache)==NVN_MENU_WARM);
     for(unsigned frame=45;frame<=49;frame++)plan(frame,&cache);
-    nvn_menu_scene_context(&cache,1,3,4,10,&epoch);
+    nvn_menu_scene_context(&cache,1,3,4,10,&epoch,0);
     plan(50,&cache);
-    nvn_menu_scene_context(&cache,1,2,3,10,&epoch);
+    nvn_menu_scene_context(&cache,1,2,3,10,&epoch,0);
     assert(!cache.signature); // Settings from a different preview is not the same main scene.
-    nvn_menu_scene_context(&cache,0,0,4,10,&epoch);
+    nvn_menu_scene_context(&cache,0,0,4,10,&epoch,0);
     assert(!cache.signature&&!cache.dynamic_geometry);
     setup();cache=(NvnMenuSceneCache){0};
     for(unsigned frame=1;frame<=NVN_MENU_WARM_FRAMES+1;frame++)plan(frame,&cache);
-    nvn_menu_scene_context(&cache,1,3,2,10,&epoch);
-    nvn_menu_scene_context(&cache,1,2,3,10,&epoch);
+    nvn_menu_scene_context(&cache,1,3,2,10,&epoch,0);
+    nvn_menu_scene_context(&cache,1,2,3,10,&epoch,0);
     assert(!cache.signature&&plan(7,&cache)==NVN_MENU_WARM); // Entrance is still settling.
     setup();cache=(NvnMenuSceneCache){0};
     for(unsigned frame=1;frame<=NVN_MENU_WARM_FRAMES+1;frame++)plan(frame,&cache);
@@ -113,7 +113,7 @@ int main(void){
     setup();cache=(NvnMenuSceneCache){.dynamic_geometry=1};epoch=50;
     for(unsigned f=1;f<=40;f++)plan(f,&cache);
     uint64_t saved=cache.signature;
-    nvn_menu_scene_context(&cache,1,4,4,51,&epoch);
+    nvn_menu_scene_context(&cache,1,4,4,51,&epoch,0);
     assert(cache.signature==saved&&cache.refresh==NVN_MENU_INPUT_DELAY_FRAMES);
     for(unsigned f=100;f<103;f++){
         assert(plan(f,&cache)==NVN_MENU_REUSE);
@@ -123,29 +123,29 @@ int main(void){
     assert(plan(103,&cache)==NVN_MENU_WARM);
     assert(plan(103,&cache)==NVN_MENU_WARM);
     for(unsigned f=104;f<180;f++)assert(plan(f,&cache)==NVN_MENU_REUSE);
-    nvn_menu_scene_context(&cache,1,4,4,52,&epoch);
+    nvn_menu_scene_context(&cache,1,4,4,52,&epoch,0);
     assert(plan(180,&cache)==NVN_MENU_REUSE);
     unsigned pending=cache.refresh;
-    nvn_menu_scene_context(&cache,1,4,4,53,&epoch);
+    nvn_menu_scene_context(&cache,1,4,4,53,&epoch,0);
     assert(cache.refresh==pending); // Rapid input cannot postpone a pending refresh forever.
     assert(plan(181,&cache)==NVN_MENU_REUSE);
     assert(plan(182,&cache)==NVN_MENU_REUSE);
     assert(plan(183,&cache)==NVN_MENU_WARM);
-    nvn_menu_scene_context(&cache,1,4,4,54,&epoch);
+    nvn_menu_scene_context(&cache,1,4,4,54,&epoch,0);
     images[1].serial+=20;
     assert(plan(184,&cache)==NVN_MENU_WARM&&!cache.refresh); // New target must initialize immediately.
-    nvn_menu_scene_context(&cache,1,2,4,54,&epoch);
+    nvn_menu_scene_context(&cache,1,2,4,54,&epoch,0);
     assert(!cache.signature&&!cache.refresh);
     setup();cache=(NvnMenuSceneCache){.dynamic_geometry=1};epoch=60;
     assert(plan(1,&cache)==NVN_MENU_WARM);
     for(unsigned f=2;f<=8;f++)assert(plan(f,&cache)==NVN_MENU_REUSE);
-    nvn_menu_scene_context(&cache,1,4,4,61,&epoch);
+    nvn_menu_scene_context(&cache,1,4,4,61,&epoch,0);
     assert(!cache.signature&&!cache.refresh); // Streaming entrance keeps full warmup and late refresh.
     assert(plan(9,&cache)==NVN_MENU_WARM);
     for(unsigned f=10;f<=40;f++)plan(f,&cache);
-    nvn_menu_scene_context(&cache,1,4,4,62,&epoch);
+    nvn_menu_scene_context(&cache,1,4,4,62,&epoch,0);
     assert(cache.refresh);
-    nvn_menu_scene_context(&cache,0,0,4,62,&epoch);
+    nvn_menu_scene_context(&cache,0,0,4,62,&epoch,0);
     assert(!cache.signature&&!cache.refresh);
     /* Static creation must not perform a heavy 3D redraw or sample a partial
      * action pose when navigation, View Class or held input changes the epoch. */
@@ -153,14 +153,26 @@ int main(void){
     for(unsigned f=1;f<=40;f++)plan(f,&cache);
     saved=cache.signature;
     for(unsigned f=41;f<=100;f++){
-        nvn_menu_scene_context(&cache,1,5,5,f+70,&epoch);
+        nvn_menu_scene_context(&cache,1,5,5,f+70,&epoch,0);
         assert(cache.signature==saved&&!cache.refresh);
         assert(plan(f,&cache)==NVN_MENU_REUSE);
         assert(!omit[ui_draw]&&!omit[ui_clear]&&!omit[final_draw]&&!omit[event]);
     }
     images[1].serial+=20;assert(plan(101,&cache)==NVN_MENU_WARM);
-    nvn_menu_scene_context(&cache,1,4,5,171,&epoch);
+    nvn_menu_scene_context(&cache,1,4,5,171,&epoch,0);
     assert(!cache.signature&&plan(102,&cache)==NVN_MENU_WARM);
+    /* The 3D creation preset refreshes the selected class on input. */
+    setup();cache=(NvnMenuSceneCache){.dynamic_geometry=1};epoch=200;
+    for(unsigned f=1;f<=40;f++)plan(f,&cache);
+    saved=cache.signature;
+    nvn_menu_scene_context(&cache,1,5,5,201,&epoch,1);
+    assert(cache.signature==saved&&cache.refresh==NVN_MENU_INPUT_DELAY_FRAMES);
+    assert(plan(41,&cache)==NVN_MENU_REUSE);
+    nvn_menu_scene_context(&cache,1,5,5,202,&epoch,1);
+    assert(plan(42,&cache)==NVN_MENU_REUSE);
+    assert(plan(43,&cache)==NVN_MENU_REUSE);
+    assert(plan(44,&cache)==NVN_MENU_WARM);
+    assert(plan(45,&cache)==NVN_MENU_REUSE);
     puts("menu scene cache: live UI/events, warmup, geometry changes and rejection passed");
     return 0;
 }

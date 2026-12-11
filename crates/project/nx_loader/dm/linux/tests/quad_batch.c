@@ -6,6 +6,13 @@
 #include <stdio.h>
 static uint32_t vertex(const uint8_t *p,unsigned i){uint32_t v;memcpy(&v,p+(size_t)i*20,4);return v;}
 int main(void){
+    uint64_t address=0;
+    assert(nvn_quad_source(4096,160,4,20,&address)&&address==4176);
+    assert(nvn_quad_source(4096,288,1,36,&address)&&address==4132);
+    assert(!nvn_quad_source(4096,159,4,20,&address));
+    assert(!nvn_quad_source(4096,160,-1,20,&address));
+    assert(!nvn_quad_source(UINT64_MAX-100,160,4,20,&address));
+    assert(!nvn_quad_source(4096,160,INT_MAX,20,&address));
     uint8_t out[NVN_QUAD_BYTES+32],quad[80];memset(out,0xa5,sizeof out);unsigned count=0;
     for(unsigned q=0;q<NVN_QUAD_MAX;q++){
         for(unsigned v=0;v<4;v++)for(unsigned a=0;a<5;a++){

@@ -46,6 +46,9 @@ $(OUT)/cpu-probe: cpu_probe.c | $(OUT)
 $(OUT)/cpu-pool-trim-probe: tests/cpu_pool_trim.c d2r/cpu_pool_trim.h | $(OUT)
 	$(CC) $(CFLAGS) -o "$@" "$<"
 
+$(OUT)/dt1-file-backing-probe: tests/dt1_file_backing.c d2r/tile_backing_pages.h alias_backing.h | $(OUT)
+	$(CC) $(CFLAGS) -o "$@" "$<"
+
 $(OUT)/byte-compare-probe: byte_compare_probe.c ../gfx/nvn/nvn_vk_bytes.h | $(OUT)
 	$(CC) $(CFLAGS) -Wno-misleading-indentation -o "$@" "$<"
 
@@ -97,7 +100,7 @@ $(OUT)/linux-heap-reclaim-probe: tests/linux_heap_reclaim.c ../host/hle_svc.c ..
 $(OUT)/thread-handle-queries-probe: tests/thread_handle_queries.c ../host/hle_thread.c ../host/dm.h thread_slots.h thread_pause_linux.inc | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -DDM_LINUX_HOST -Wno-format -Wno-unused-function -Wno-misleading-indentation -pthread -o "$@" "$<"
 
-D2R_SRC = d2r/host_probe.c d2r/aoc.c d2r/graphics.c d2r/memory.c
+D2R_SRC = d2r/host_probe.c d2r/aoc.c d2r/graphics.c d2r/memory.c d2r/tile_backing.c
 HOST_SRC = $(D2R_SRC) $(SHARED_HOST_SRC)
 SHARED_HOST_SRC = os_services.c thread_slots.c runtime_support.c platform.c ../host/loader.c ../host/hle.c ../host/thread.c ../host/entry.S ../host/hle_thread.c ../host/hle_svc.c ../host/hle_os.c ../host/hle_sdkinit.c ../host/hle_account.c ../host/hle_friends.c ../host/hle_codec.c ../host/hle_guestthread.c ../host/hle_time.c ../host/hle_net.c ../host/hle_fs.c ../host/hle_hid.c ../host/hle_touch.c ../android/input_backend.c ../android/services_fs.c ../android/romfs_image.c ../gfx/hle_nv.c
 HOST_HEADERS = title_config.h title_hooks.h $(wildcard d2r/*.h) alias_backing.h alias_private_pools.h module_mapping.h thread_pause_linux.inc ../host/map_ledger.h

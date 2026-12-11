@@ -2,6 +2,7 @@
 #include "../../host/hle.h"
 #include <sys/mman.h>
 #include "../title_hooks.h"
+#include "../memory_guard.h"
 #include "scale3d.h"
 #ifndef DM_LINUX_GAME_94012
 #include "legacy_graphics.h"
@@ -9,8 +10,29 @@
 #include "native_hd.h"
 #include "auto_classic_panel.h"
 #include "runtime_build.h"
+#include "tile_backing.h"
 __attribute__((used)) static const char linux_runtime_game_build[]="D2R-LINUX-GAME-BUILD=" DM_NATIVE_HD_GAME_BUILD;
 #ifdef DM_LINUX_GFX
+#ifdef DM_LINUX_GAME_94012
+/* Called once after the renderer observes a classic world frame. Keep the
+ * automatic memory tradeoff specific to the measured board and RAM class. */
+int dm_d2r_raw_baselines_allowed(unsigned budget) {
+    const char *override=getenv("D2R_CLASSIC_RAW_BASELINES");
+    if(override)return !strcmp(override,"1");
+    const char *classic=getenv("D2R_CLASSIC30");
+    if(!classic||strcmp(classic,"1"))return 0;
+    static const char board[]="Rockchip RK3566 RK817 MINILOONG LP4X Board";
+    char model[sizeof board+1];
+    FILE *file=fopen("/proc/device-tree/model","rb");
+    if(!file)return 0;
+    size_t length=fread(model,1,sizeof model,file);
+    fclose(file);
+    if(length!=sizeof board||memcmp(model,board,sizeof board))return 0;
+    uint64_t total=nx_meminfo_bytes(1);
+    return total>=3584ull*1024*1024&&total<=4096ull*1024*1024&&
+        dm_linux_memory_guard_optional(budget);
+}
+#endif
 static int linux_panel_read(void *user,uintptr_t address,void *out,size_t size){
     (void)user;return linux_s3_read(address,out,size);
 }
@@ -69,17 +91,21 @@ int dm_linux_classic_target_mode(void){
 }
 /* Residency changes need both the classic target and a verified live HUD.
  * target mode zero alone also occurs while loading or behind modal menus. */
-int dm_linux_classic_gameplay_context(void){
+static int linux_classic_gameplay(int settled){
     if(dm_nvn_frame_count()<30)return 0;
     for(int i=0;i<g_nmod;i++)if(!strcmp(g_mod[i].name,"main")){
-        const module_t *m=&g_mod[i];uint32_t target;
+        const module_t *m=&g_mod[i];uint32_t blend[3];
         if(strcmp(m->build_id,DM_NATIVE_HD_BUILD)||m->text_end!=DM_NATIVE_HD_TEXT_END||
            m->data_off!=DM_NATIVE_HD_DATA||m->size<DM_NATIVE_HD_BLEND+12||
-           !linux_s3_read((uintptr_t)m->base+DM_NATIVE_HD_BLEND+8,&target,4)||target!=0)return 0;
+           !linux_s3_read((uintptr_t)m->base+DM_NATIVE_HD_BLEND,blend,sizeof blend)||blend[2]!=0||(settled&&blend[0]!=0))return 0;
         return linux_auto_classic_context(m)==1;
     }
     return 0;
 }
+int dm_linux_classic_gameplay_context(void){ return linux_classic_gameplay(0); }
+#ifdef DM_LINUX_GAME_94012
+int dm_linux_settled_classic_gameplay(void){ return linux_classic_gameplay(1); }
+#endif
 int dm_linux_menu_scene_context(void){
     if(dm_nvn_frame_count()<30)return 0;
     for(int i=0;i<g_nmod;i++)if(!strcmp(g_mod[i].name,"main")){
@@ -205,6 +231,11 @@ void dm_title_module_mapped(module_t *m) {
         if(mprotect(m->base+control,DM_NATIVE_HD_PAGE,PROT_READ|PROT_WRITE))die("native HD data page mprotect");
         LOG("LINUX_NATIVE_HD_DATA offset=%#x bytes=%u executable=0 key_page_writable=0",control,DM_NATIVE_HD_PAGE);
     }
+#if defined(DM_LINUX_GFX) && defined(DM_LINUX_GAME_94012)
+    dm_d2r_dt1_backing_install(m);
+    void dm_d2r_casc_trim_install(module_t *);
+    dm_d2r_casc_trim_install(m);
+#endif
 }
 
 void dm_title_fullkey_sample(void) {}

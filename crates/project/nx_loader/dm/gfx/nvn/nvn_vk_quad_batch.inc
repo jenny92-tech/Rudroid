@@ -67,10 +67,10 @@ static int quad_shape(const p_draw *a,const p_draw_idx *idx,int instances,int ba
         if(!G.indexed_batch_enabled||!sprite||idx->prim!=NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP||
            idx->count<3||idx->count>512||idx->instances!=1||idx->base_instance||!idx->ibuf||
            (idx->itype!=NVN_INDEX_TYPE_UNSIGNED_SHORT&&idx->itype!=NVN_INDEX_TYPE_UNSIGNED_INT))return 0;
-    }else if(!a||a->prim!=NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP||a->first||a->count!=4||instances!=1||base_instance)return 0;
+    }else if(!a||a->prim!=NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP||a->first<0||a->count!=4||instances!=1||base_instance)return 0;
     if(!quad_allowed()||!vs||!ps||!vs->quad_safe||!ps->quad_safe||
        (!sprite&&(stride!=20||vs->h.na!=2))||(sprite&&vs->h.na!=3)||vs->draw_parameter_mask||
-       G.state.streams[0].divisor||(!idx&&G.state.vbuf[0].size!=(uint64_t)stride*4)||
+       G.state.streams[0].divisor||
        (idx&&(!G.state.vbuf[0].size||G.state.vbuf[0].size>9216||G.state.vbuf[0].size%stride))||
        !G.state.vbuf[0].address||G.state.rt.n!=1||!G.state.rt.color[0]||G.state.rt.depth||
        G.state.ds.dt||G.state.ds.dw||G.state.ds.st||S.depth_input||S.feedback_flags||
@@ -107,24 +107,55 @@ static int quad_resources(VShader *s,int refresh){
     }
     return 1;
 }
-static int quad_vertices(uint8_t out[144],int refresh){
+static int quad_cpu_geometry_source(Range r){
+    VPool *owner=pool_find(r.addr,r.size,NULL);
+    /* Appends bind private staging. Older GPU readers can keep using their
+     * own backing, but every earlier write, report and event must be visible
+     * before we can sample the CPU mirror. The caller holds the recorder lock. */
+    return r.addr&&r.size&&owner&&!(owner->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)&&
+        !owner->gpu_windows&&!owner->v.external_fd_plus_one&&!uniform_pending_overlap(r)&&
+        !submission_outputs_overlap(&S,r)&&(G.render_slots==1||!pool_has_inflight_output(r));
+}
+static int quad_vertices(int first,uint8_t out[144],int refresh){
     NVNbufferRange r=G.state.vbuf[0];uint64_t off=0;
-    if(r.size>144)return 0;
-    if(refresh)pool_read(r.address,r.size,&off);
-    return ghost_cpu_read((Range){r.address,r.size},out);
+    unsigned stride=G.state.streams[0].stride;
+    Range source={0,4u*stride};
+    if(!nvn_quad_source(r.address,r.size,first,stride,&source.addr))return 0;
+    if(refresh&&G.quad_cpu_geometry&&!G.verify_quad_cpu_read&&quad_cpu_geometry_source(source)){
+        memcpy(out,(const void *)(uintptr_t)source.addr,source.size);
+        G.profile_cpu_geometry_quads++;G.profile_cpu_geometry_bytes+=source.size;
+        return 1;
+    }
+    if(refresh)pool_read(source.addr,source.size,&off);
+    return ghost_cpu_read(source,out);
 }
 static int quad_indexed_vertices(const p_draw_idx *idx,int refresh){
     uint8_t vertices[9216],indices[2048];NVNbufferRange r=G.state.vbuf[0];
     unsigned bytes=idx->itype==NVN_INDEX_TYPE_UNSIGNED_SHORT?2u:4u;
-    Range index={idx->ibuf,(uint64_t)idx->count*bytes};uint64_t off=0;
+    Range vertex={r.address,r.size},index={idx->ibuf,(uint64_t)idx->count*bytes};
     if(r.size>sizeof vertices||index.size>sizeof indices)return 0;
-    if(refresh){pool_read(r.address,r.size,&off);if(!quad.n)return 0;pool_read(index.addr,index.size,&off);if(!quad.n)return 0;}
-    if(!ghost_cpu_read((Range){r.address,r.size},vertices)||!ghost_cpu_read(index,indices))return 0;
+    if(refresh&&!quad.n)return 0;
+    /* Keep a stable index snapshot for the packer's validation and copy. */
+    int direct=refresh&&G.quad_cpu_geometry&&!G.verify_quad_cpu_read&&
+        quad_cpu_geometry_source(vertex)&&quad_cpu_geometry_source(index);
+    if(direct){
+        memcpy(vertices,(const void *)(uintptr_t)vertex.addr,vertex.size);
+        memcpy(indices,(const void *)(uintptr_t)index.addr,index.size);
+    }else{
+        if(refresh){
+            uint64_t off=0;
+            pool_read(vertex.addr,vertex.size,&off);if(!quad.n)return 0;
+            pool_read(index.addr,index.size,&off);if(!quad.n)return 0;
+        }
+        if(!ghost_cpu_read(vertex,vertices)||!ghost_cpu_read(index,indices))return 0;
+    }
     if(refresh&&(!quad.n||!quad_key_matches(quad.key.vs,quad.key.ps)))return 0;
     /* quad_shape admits indexed batches only for the 36-byte sprite layout.
      * Keep that proven width constant for each attribute copy in the packer. */
-    return nvn_indexed_strip_pack(quad.buffer->map,quad.buffer->size,&quad.vertices,
+    int packed=nvn_indexed_strip_pack(quad.buffer->map,quad.buffer->size,&quad.vertices,
         vertices,r.size,36u,indices,(unsigned)idx->count,bytes,idx->base_vertex);
+    if(packed&&direct){G.profile_cpu_geometry_indexed++;G.profile_cpu_geometry_bytes+=vertex.size+index.size;}
+    return packed;
 }
 static void quad_flush(void){
     if(!quad.n)return;
@@ -144,7 +175,7 @@ static int quad_append(const p_draw *a,const p_draw_idx *idx,int instances,int b
     if(!quad_key_matches(vs,ps)||!quad_resources(vs,1)||!quad_resources(ps,1))return 0;
     if(idx){if(!quad_indexed_vertices(idx,1))return 0;quad.n++;G.profile_indexed_input++;}
     else {
-        uint8_t vertices[144];if(!quad.n||!quad_vertices(vertices,1)||!quad.n)return 0;
+        uint8_t vertices[144];if(!quad.n||!quad_vertices(a->first,vertices,1)||!quad.n)return 0;
         if(!quad_key_matches(vs,ps))return 0;
         if(!nvn_quad_pack_stride(quad.buffer->map,quad.buffer->size,&quad.n,vertices,quad.stride))return 0;
     }
@@ -160,7 +191,7 @@ static int quad_start(const p_draw *a,const p_draw_idx *idx,int instances,int ba
     /* Full preparation has already established freshness. Do not introduce
      * another transfer after render_begin or the active sample-query start. */
     if(!quad_resources(vs,0)||!quad_resources(ps,0))return 0;
-    uint8_t vertices[144];if(!idx&&!quad_vertices(vertices,0))return 0;
+    uint8_t vertices[144];if(!idx&&!quad_vertices(a->first,vertices,0))return 0;
     /* Keep 4 KiB groups for small UI quads. Bounded indexed terrain strips use
      * 32 KiB; capacity exhaustion flushes without partially appending a draw. */
     quad.buffer=temporary(idx?32768:4096,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);

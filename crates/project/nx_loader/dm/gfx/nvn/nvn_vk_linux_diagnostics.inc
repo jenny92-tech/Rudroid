@@ -38,6 +38,9 @@ static void linux_texture_census(uint64_t sequence, uint64_t frame) {
         (unsigned long long)sequence, (unsigned long long)frame, count,
         (unsigned long long)bytes, (unsigned long long)extra,
         (unsigned long long)baseline, path);
+    fprintf(stderr,"[nvn-vulkan] LINUX_BC_UPLOADS sequence=%llu enabled=%d uploads=%llu staged_bytes=%llu fallbacks=%llu\n",
+        (unsigned long long)sequence,G.native_bc,(unsigned long long)G.native_bc_uploads,
+        (unsigned long long)G.native_bc_bytes,(unsigned long long)G.native_bc_fallbacks);
 }
 
 #include "nvn_vk_perf_flags.h"

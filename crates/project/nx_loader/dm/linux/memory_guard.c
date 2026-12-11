@@ -17,7 +17,6 @@ static int trim_enabled;
 static _Atomic uint64_t last_trim;
 /* The ARM64 Make binding returns only whole KiB expressed in bytes.
  * The two unaligned values distinguish an I/O failure from invalid data. */
-extern uint64_t nx_meminfo_bytes(uint32_t total);
 static uint64_t memory_counter(uint32_t total) {
     uint64_t bytes=nx_meminfo_bytes(total);
     const char *name=total?"MemTotal":"MemAvailable";

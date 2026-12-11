@@ -15,10 +15,24 @@ uint64_t front_game_res(int docked) { (void)docked;return guest_extent; }
 #endif
 static void dm_title_drawable(int pixel_width,int pixel_height) {
 #ifdef DM_LINUX_GAME_94012
-    guest_extent=dm_linux_display_extent(pixel_width,pixel_height);
+    const char *preset=getenv("DM_LINUX_RENDER_PRESET");
+    unsigned max_height=1080;
+    if(preset) {
+        if(!strcmp(preset,"320p"))max_height=320;
+        else if(!strcmp(preset,"480p"))max_height=480;
+        else if(!strcmp(preset,"720p"))max_height=720;
+        else if(strcmp(preset,"native"))die("render preset requires 320p, 480p, 720p or native");
+    } else {
+        const char *classic=getenv("DM_LINUX_CLASSIC_720P");
+        if(classic&&strcmp(classic,"0")&&strcmp(classic,"1"))die("classic 720p requires 0 or 1");
+        if(classic&&*classic=='1')max_height=720;
+    }
+    /* Cap guest render targets before their first allocation. The Linux
+     * drawable provides the target extent for upscaling at presentation. */
+    guest_extent=dm_linux_display_extent(pixel_width,pixel_height,max_height);
     if(!guest_extent)die("Linux drawable has no usable game extent");
-    LOG("LINUX_GAME_EXTENT drawable=%dx%d guest=%ux%u handheld=docked aspect_preserved=1",pixel_width,pixel_height,
-        (unsigned)guest_extent,(unsigned)(guest_extent>>32));
+    LOG("LINUX_GAME_EXTENT drawable=%dx%d guest=%ux%u handheld=docked aspect_preserved=1 render_cap=%u",pixel_width,pixel_height,
+        (unsigned)guest_extent,(unsigned)(guest_extent>>32),max_height);
 #endif
     (void)pixel_width;(void)pixel_height;
 }

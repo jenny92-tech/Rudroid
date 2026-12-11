@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static inline void *dm_linux_module_file_map(const char *path,size_t *size) {
+static inline void *dm_linux_module_file_map(const char *path,size_t *size,size_t *file_prefix) {
     int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if(fd<0)return MAP_FAILED;
     struct stat st;
@@ -33,7 +33,7 @@ static inline void *dm_linux_module_file_map(const char *path,size_t *size) {
         if(got<=0){if(!got)errno=EIO;goto failed;}
         at+=(size_t)got;
     }
-    close(fd);*size=length;
+    close(fd);*size=length;*file_prefix=prefix;
     return image;
 failed:
     {int error=errno;munmap(image,length);close(fd);errno=error;return MAP_FAILED;}

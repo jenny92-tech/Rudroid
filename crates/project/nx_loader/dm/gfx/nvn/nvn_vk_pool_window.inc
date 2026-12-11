@@ -47,7 +47,14 @@ static PoolWindow *pool_window_cached(VPool *owner,uint64_t addr,uint64_t bytes)
     for(PoolWindow *w=pool_windows.head;w;w=w->next){
         uint64_t start=(uint64_t)(uintptr_t)w->pool.guest-(uint64_t)(uintptr_t)owner->guest;
         if(w->owner_serial==owner->serial&&w->render_version==pool_window_owner_version(owner)&&nvn_vk_pool_window_contains(start,w->pool.size,offset,bytes)&&
-           (!best||w->pool.size<best->pool.size))best=w;
+           (!best||w->pool.size<best->pool.size)){
+            best=w;
+            /* All starts are granule-aligned. For a nonempty read, a single
+             * granule (including a clipped final one) is already minimal.
+             * First match retains the full scan's tie order. */
+            if(!pool_windows.full_scan&&bytes&&w->pool.size<=
+                (owner->gpu_windows?POOL_GPU_TILE:pool_windows.granule))break;
+        }
     }
     return best;
 }
@@ -70,6 +77,9 @@ static VPool *pool_window_read_view(VPool *owner,uint64_t addr,uint64_t bytes,ui
         if(!nvn_vk_pool_window_bounds(owner->size,addr-(uint64_t)(uintptr_t)owner->guest,bytes,
                 owner->gpu_windows?POOL_GPU_TILE:pool_windows.granule,&start,&size))die("readonly pool window bounds",addr);
         if(owner->gpu_windows&&size>POOL_GPU_TILE){
+            fprintf(stderr,"[nvn-vulkan] POOL_WINDOW_CROSSING serial=%llu offset=%llu span=%llu tile=%llu frame=%llu\n",
+                (unsigned long long)owner->serial,(unsigned long long)(addr-(uint64_t)(uintptr_t)owner->guest),
+                (unsigned long long)bytes,(unsigned long long)POOL_GPU_TILE,(unsigned long long)G.present_count);
             pool_materialize(owner);*offset=addr-(uint64_t)(uintptr_t)owner->guest;return owner;
         }
         w=calloc(1,sizeof *w);if(!w)die("readonly pool window allocation",size);

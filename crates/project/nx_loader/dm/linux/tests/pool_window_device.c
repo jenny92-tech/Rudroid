@@ -79,6 +79,7 @@ static void verify_two_render_versions(uint8_t *memory){
     VBuffer before=capture_view(v0,address,16);mtl_sub_commit_async();
     REQUIRE(vkGetFenceStatus(G.device,G.submission_slot.gpu_fence)==VK_NOT_READY);
     mtl_sub_begin();REQUIRE(G.current_submission==&G.submission_slot3);
+    REQUIRE(quad_cpu_geometry_source((Range){address,16}));
     memcpy(memory+4096,next,sizeof next);VPool *v1=read_view(address,16);
     REQUIRE(v1->v.b!=backing0);VBuffer after=capture_view(v1,address,16);mtl_sub_commit_async();
     pthread_mutex_lock(&G.lock);REQUIRE(g_jcount==2&&ctx_busy(&G.submission_slot)&&ctx_busy(&G.submission_slot3));pthread_mutex_unlock(&G.lock);
@@ -101,12 +102,17 @@ static void verify_two_render_versions(uint8_t *memory){
      * later GPU write supersedes shared backing, each staged output retains
      * its own bytes and FIFO events cannot become visible before publication. */
     CHECK(vkCreateEvent(G.device,&info,NULL,&event));_Atomic uint32_t published=0;uint64_t off=0;
+    _Atomic uint32_t *pool_event=(_Atomic uint32_t *)(uintptr_t)(address+64);atomic_init(pool_event,0);
     VPool *pool=pool_find(address,16,&off);REQUIRE(pool&&pool->v.b);
     mtl_sub_begin();VkSubmission *first=G.current_submission;
     vkCmdWaitEvents(S.command,1,&event,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,NULL,0,NULL,0,NULL);
     vkCmdFillBuffer(S.command,pool->v.b,off,16,0x59595959);hz_note(HZ_TRANSFER);mark_write(address,16);
+    mtl_sub_event((volatile uint32_t *)pool_event,0,1);
     mtl_sub_event((volatile uint32_t *)&published,0,1);mtl_sub_commit_async();
     mtl_sub_begin();VkSubmission *second=G.current_submission;REQUIRE(first!=second);
+    REQUIRE(!quad_cpu_geometry_source((Range){address,16}));
+    REQUIRE(!quad_cpu_geometry_source((Range){address+64,4}));
+    REQUIRE(quad_cpu_geometry_source((Range){address+96,16}));
     vkCmdFillBuffer(S.command,pool->v.b,off,16,0xa7a7a7a7);hz_note(HZ_TRANSFER);mark_write(address,16);
     mtl_sub_event((volatile uint32_t *)&published,0,2);mtl_sub_commit_async();
     pthread_mutex_lock(&G.lock);CHECK(vkSetEvent(G.device,event));
@@ -115,7 +121,8 @@ static void verify_two_render_versions(uint8_t *memory){
     wb_stage_invalidate(first);wb_stage_invalidate(second);
     REQUIRE(!memcmp(first->wb_stage.map,old,16)&&!memcmp(second->wb_stage.map,next,16));
     pthread_mutex_unlock(&G.lock);mtl_finish();
-    REQUIRE(atomic_load(&published)==2&&!memcmp((void *)(uintptr_t)address,next,16));vkDestroyEvent(G.device,event,NULL);
+    REQUIRE(atomic_load(&published)==2&&atomic_load(pool_event)==1&&!memcmp((void *)(uintptr_t)address,next,16));
+    vkDestroyEvent(G.device,event,NULL);
     mtl_pool_del(dense);REQUIRE(!munmap(dense,dense_size));G.async_enabled=0;
 }
 static void verify_temp_cache_idle(int indexed){
@@ -167,7 +174,7 @@ static void verify_gpu_write_tiles(unsigned slots){
     int shared=G.linux_shared_pools;uint64_t minimum=G.linux_shared_pool_min,maximum=G.linux_shared_pool_max;
     G.linux_shared_pools=1;G.linux_shared_pool_min=G.linux_shared_pool_max=32ULL*1024*1024;
     G.render_slots=slots;G.next_render_slot=0;
-    const uint64_t logical=64ULL*1024*1024;
+    const uint64_t logical=4*POOL_GPU_TILE>64ULL*1024*1024?4*POOL_GPU_TILE:64ULL*1024*1024;
     uint8_t *memory=mmap(NULL,logical,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);REQUIRE(memory!=MAP_FAILED);
     uint64_t base=(uint64_t)(uintptr_t)memory,a=base+4096,b=base+POOL_GPU_TILE+4096;
     uint8_t old[16],next[16],cpu[16];memset(old,0x59,16);memset(next,0xa7,16);memset(cpu,0x3c,16);
@@ -309,6 +316,7 @@ int main(int argc,char **argv){
     uint8_t *gpu_only=mmap(NULL,logical,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);REQUIRE(gpu_only!=MAP_FAILED);
     mtl_pool_add_flags(gpu_only,logical,NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS);
     REQUIRE(!pool_find((uint64_t)(uintptr_t)gpu_only,logical,NULL)->windowed);
+    REQUIRE(!quad_cpu_geometry_source((Range){(uint64_t)(uintptr_t)gpu_only,16}));
     mtl_pool_del(gpu_only);REQUIRE(!munmap(gpu_only,logical));
     uint8_t *memory=mmap(NULL,logical,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);REQUIRE(memory!=MAP_FAILED);
     uint64_t base=(uint64_t)(uintptr_t)memory,cross=base+unit-16,source=base+10*1024*1024,destination=base+20*1024*1024;
@@ -326,10 +334,21 @@ int main(int argc,char **argv){
     /* Three overlapping windows must see one ordered CPU-authored update.
      * The snapshot queued before it must still retain the old GPU bytes. */
     mtl_sub_begin();VPool *wide=read_view(cross,64);VBuffer before=capture_view(wide,cross,64);
+    Range geometry={cross,64};REQUIRE(quad_cpu_geometry_source(geometry));
     queued_cpu_update(memory+40*1024*1024,cross+8,payload);
+    REQUIRE(!quad_cpu_geometry_source(geometry));
+    REQUIRE(quad_cpu_geometry_source((Range){cross+24,16}));
     VBuffer updated_left=capture_view(l,cross+8,8),updated_right=capture_view(r,cross+16,8);
     VBuffer after=capture_view(wide,cross,64);
     VPool *new_wide=read_view(base,2*unit+64);VBuffer new_after=capture_view(new_wide,cross,64);
+    if(dynamic){
+        /* The widest view is now first in the list. Interior reads must
+         * still find the original tile, and a crossing read the smaller span. */
+        REQUIRE(&pool_window_cached(owner,base+4096,16)->pool==l);
+        REQUIRE(&pool_window_cached(owner,base+unit+4096,16)->pool==r);
+        REQUIRE(&pool_window_cached(owner,cross,64)->pool==wide);
+        REQUIRE(!pool_window_cached(owner,base+logical-1,1));
+    }
     mtl_sub_commit();memcpy(updated,initial,64);memcpy(updated+8,payload,16);
     expect(&before,initial,64);expect(&updated_left,payload,8);expect(&updated_right,payload+8,8);
     expect(&after,updated,64);expect(&new_after,updated,64);REQUIRE(!memcmp((void *)(uintptr_t)cross,updated,64));
@@ -338,9 +357,11 @@ int main(int argc,char **argv){
     /* A later unknown GPU producer promotes the same logical pool. Earlier
      * CPU updates are replayed, readonly buffers remain alive through fence,
      * and the original writeback publishes both destination and source. */
-    mtl_sub_begin();queued_cpu_update(memory+40*1024*1024,source,second);
+    mtl_sub_begin();REQUIRE(quad_cpu_geometry_source(geometry));
+    queued_cpu_update(memory+40*1024*1024,source,second);
     VPool *larger=read_view(base,source-base+unit);VBuffer replayed=capture_view(larger,source,16);
     mtl_sub_copy(source,destination,16);
+    REQUIRE(!quad_cpu_geometry_source((Range){destination,16}));
     VBuffer src=capture_bytes(source,16),dst=capture_bytes(destination,16);mtl_sub_commit();
     expect(&replayed,second,16);expect(&src,second,16);expect(&dst,second,16);
     REQUIRE(!memcmp((void *)(uintptr_t)source,second,16)&&!memcmp((void *)(uintptr_t)destination,second,16));

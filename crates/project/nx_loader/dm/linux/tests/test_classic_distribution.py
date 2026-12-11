@@ -39,7 +39,7 @@ class ClassicDistributionTests(unittest.TestCase):
                     (['--buffer-pool-mib','384','--texture-pool-mib','512','--cpu-pool-mib','128'],
                      dict(buffer=384,texture=512,cpu=128),True,128),
                     (['--terrain-tile-side','64'],dict(buffer=400,texture=710,cpu=250),False,64),
-                    (['--terrain-auto'],dict(buffer=400,texture=710,cpu=250),False,'auto'),
+                    (['--terrain-auto','--render-object-batch','64'],dict(buffer=400,texture=710,cpu=250),False,'auto'),
                     (['--classic-resource-gate','--terrain-auto'],dict(buffer=400,texture=710,cpu=250),False,'auto'),
                     (['--shader-nan-minmax'],dict(buffer=400,texture=710,cpu=250),False,128),
                     (['--buffer-pool-mib','256','--texture-pool-mib','320','--terrain-tile-side','64'],
@@ -49,6 +49,7 @@ class ClassicDistributionTests(unittest.TestCase):
                     prepare_main()
                 report=json.loads(stream.getvalue())
                 self.assertEqual(report['pool_capacity_mib'],expected)
+                self.assertEqual(report['render_object_batch'], 64 if '--render-object-batch' in options else None)
                 self.assertIs(report['pool_capacity_experiment'],experiment)
                 self.assertEqual(report['terrain_tile_side'],terrain)
                 self.assertIs(report['terrain_resolution_experiment'],terrain in (64,'auto'))

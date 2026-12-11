@@ -233,7 +233,12 @@ static int dm_linux_front_main(int argc, char **argv) {
         int32_t ly=controller?-(int32_t)SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTY):0;
         int32_t rx=controller?SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_RIGHTX):0;
         int32_t ry=controller?-(int32_t)SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_RIGHTY):0;
-        if (ly>32767)ly=32767;if(ry>32767)ry=32767;
+        /* SDL has one extra negative step. NX validates symmetric stick limits,
+         * including X before publication and Y after axis inversion. */
+        if (lx < -32767) lx = -32767;
+        if (rx < -32767) rx = -32767;
+        if (ly > 32767) ly = 32767;
+        if (ry > 32767) ry = 32767;
         Uint32 now=SDL_GetTicks();Uint32 flags=SDL_GetWindowFlags(window);
         if(flags!=old_window_flags || (test_control&&(Sint32)(now-status_next)>=0)) {
             LOG("LINUX_WINDOW_STATE focused=%d visible=%d flags=%#x physical_buttons=%#llx sticks=%d,%d,%d,%d",

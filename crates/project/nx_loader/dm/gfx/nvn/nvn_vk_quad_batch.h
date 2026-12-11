@@ -11,6 +11,17 @@
 #define NVN_QUAD_MAX 256u
 #define NVN_QUAD_BYTES ((NVN_QUAD_MAX*6u-2u)*NVN_QUAD_STRIDE)
 
+/* A draw may bind a shared stream and select four vertices inside it. The
+ * packed draw starts at zero; shader admission separately rejects vertex IDs. */
+static inline int nvn_quad_source(uint64_t base,uint64_t size,int first,unsigned stride,
+        uint64_t *address){
+    if(!base||first<0||(stride!=20&&stride!=36))return 0;
+    uint64_t offset=(uint64_t)first*stride,bytes=4u*stride;
+    if(offset>size||bytes>size-offset||size>UINT64_MAX-base)return 0;
+    *address=base+offset;
+    return 1;
+}
+
 static inline int nvn_quad_shader_safe(const uint32_t *w,size_t words,unsigned stage){
     if(!w||words<5||w[0]!=0x07230203u||stage>1)return 0;
     unsigned entries=0;

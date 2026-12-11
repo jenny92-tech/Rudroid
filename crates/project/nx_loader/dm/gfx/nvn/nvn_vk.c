@@ -136,7 +136,7 @@ static void hz_note(int kind);
 #include "nvn_vk_memory.h"
 #include "nvn_vk_snapshot.h"
 typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *map; uint64_t size,allocation_size;VkBufferUsageFlags usage;int cached;uint64_t dirty;unsigned memory_class;int external_fd_plus_one;uint8_t *driver_shadow;int driver_shadow_valid; } VBuffer;
-enum { TEMP_OTHER,TEMP_DRIVER,TEMP_ALIGNED,TEMP_COMPARISON,TEMP_ROLES };
+enum { TEMP_OTHER,TEMP_DRIVER,TEMP_ALIGNED,TEMP_COMPARISON,TEMP_TEXTURE_UPLOAD,TEMP_ROLES };
 #include "nvn_vk_shared_epoch.h"
 #include "nvn_vk_pool_window.h"
 typedef struct {
@@ -147,11 +147,14 @@ typedef struct PoolWindow {
     VPool pool;uint64_t owner_serial,last_epoch,last_frame;unsigned render_version;struct PoolWindow *next;
 } PoolWindow;
 static struct {
-    int enabled,gpu_writes,classic_gpu,classic_active,world_ready;PoolWindow *head;uint64_t granule,gpu_granule,bytes,peak_bytes,created,reclaimed,promoted,demoted,waits,last_profile;
+    int enabled,full_scan,gpu_writes,classic_gpu,classic_active,world_ready;PoolWindow *head;uint64_t granule,gpu_granule,bytes,peak_bytes,created,reclaimed,promoted,demoted,waits,last_profile;
 } pool_windows;
 static struct {
     uint64_t retired_frame[TEMP_POOL_COUNT],idle_frames,last_scan,reclaimed,reclaimed_bytes;
 } temp_cache;
+#ifdef DM_LINUX_HOST
+static int memory_census,native_unorm_clear,direct_texture_staging;
+#endif
 static void pass_end_at(int);
 static void all_barrier_at(int,int);
 static void pool_window_replay_cpu(VPool *);
@@ -194,8 +197,8 @@ struct VShader {
 typedef struct { uint64_t serial,incarnation; tex_t source; VkImage image; VkDeviceMemory memory;
     NvnTextureAllocationKey allocation_key;
     VkImageView view; VkFormat format; VkImageLayout layout; VkImageUsageFlags usage; uint32_t width,height,depth,bpp; int cpu_owned; uint64_t upload_stamp,version;
-    /* At most one lazy STORAGE promotion. Prior commands and slot caches keep
-     * the old allocation alive through every pre-finalization publication. */
+    /* A storage upgrade or BC fallback retains the previous backing until
+     * the texture retires. Recorded descriptors may still use that backing. */
     VkImage before_storage;VkDeviceMemory before_storage_memory;VkImageView before_storage_view;
     uint8_t *cpu_snapshot;int cpu_snapshot_mapped;
     uint64_t allocation_size,before_storage_allocation_size,sample_allocation_size,shadow_allocation_size,cpu_snapshot_size,cpu_snapshot_raw_size;
@@ -207,6 +210,14 @@ typedef struct { uint64_t serial,incarnation; tex_t source; VkImage image; VkDev
     VkImageLayout lvl[16];int mixed; /* per-mip layouts, valid only while mixed (then layout is stale) */ } VTexture;
 static void tex_dirty(VTexture *t){t->version++;t->other_version++;}
 static void tex_attach_dirty(VTexture *t,unsigned level){t->version++;t->dirty_levels|=1u<<(level&31);}
+#ifdef DM_LINUX_HOST
+typedef struct { uint64_t serial,writes; VkClearColorValue value; } InitialColorClear;
+static struct {
+    int terrain,large_color;
+    InitialColorClear pending[32];
+    uint64_t deferred,materialized,discarded;
+} initial_color_clear;
+#endif
 typedef struct { int live; tex_t texture; view_t view; uint8_t has_view; uint64_t revision;TextureRef resident; } TSlot;
 typedef struct { int live; samp_par source; VkSampler sampler,nearest,integer_nearest,one_d[3];VkSamplerCreateInfo info; } SSlot;
 typedef struct { volatile uint32_t *addr; uint32_t mode,value; } Event;
@@ -352,6 +363,8 @@ uint64_t profile_uniform_deferred,profile_uniform_flushes,profile_uniform_snapsh
 
     int disable_resource_cache,retain_resources,image_usage_by_flags;
     uint64_t image_usage_omitted,image_usage_storage,image_promotions,image_retired_live;
+    int native_bc;
+    uint64_t native_bc_uploads,native_bc_bytes,native_bc_fallbacks;
     uint64_t resource_flushes,resource_kept,resource_views,resource_passes,resource_hits;
     uint64_t profile_view_hits,profile_view_misses,profile_framebuffer_hits,profile_framebuffer_misses;
     int active,feedback_layout,shader_draw_parameters,shader_image_gather_extended,mirror_clamp,null_descriptors,portable_draw_parameters;
@@ -362,13 +375,17 @@ uint64_t profile_uniform_deferred,profile_uniform_flushes,profile_uniform_snapsh
     int enable_layout_scopes;
     unsigned diagnostic_work;
     uint64_t profile_diagnostic_draws;
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+    int terrain_skip,terrain_audit;
+    uint64_t terrain_producers,terrain_atlases,terrain_skips;
+#endif
     int classic_cull,classic_available,classic_index_valid,classic_omitted,classic_freeze_queries;
     int classic_effects_available,classic_freeze_effects;
     int classic_memo,classic_memo_available,classic_code_cache,classic_read_cache;NvnClassicMemo classic_memo_cache;
     uint64_t profile_classic_code_checks,profile_classic_code_hits;
     uint64_t profile_classic_read_checks,profile_classic_read_hits;
     uint8_t *classic_omit;size_t classic_capacity;
-    int menu_scene_enabled,menu_index_valid,menu_omitted,menu_previous_context;
+    int menu_scene_enabled,menu_index_valid,menu_omitted,menu_previous_context,menu_live_creation;
     uint8_t *menu_omit;size_t menu_capacity;NvnMenuSceneCache menu_cache;
     uint64_t menu_input_epoch,profile_menu_reuses,profile_menu_warm,profile_menu_fallbacks;
     uint64_t profile_menu_draws,profile_menu_clears,profile_menu_copies,profile_menu_dispatches;
@@ -382,6 +399,7 @@ uint64_t profile_uniform_deferred,profile_uniform_flushes,profile_uniform_snapsh
     NvnVkPipelineCacheKey pipeline_cache_key;
     uint8_t *shader_index; size_t index_bytes;uint32_t shader_index_version;int shader_code_identity; char shader_root[1024]; DmNativeWindow *window;int vi_crop[4];
     ShaderEntry *shader_entries;size_t shader_entry_capacity;
+    int shader_index_direct_mapped,shader_lookup_hints;
     VkSurfaceKHR surface; VkSwapchainKHR swapchain; VkImage *swap_images; VkImageLayout *swap_layouts;
     uint32_t nswap; VkFormat swap_format; VkExtent2D swap_extent; int display_hz;
     VTexture present_encoding_bridge;
@@ -393,11 +411,14 @@ uint64_t profile_uniform_deferred,profile_uniform_flushes,profile_uniform_snapsh
 #ifdef DM_LINUX_HOST
     int draw_census_available,draw_census,classic_world_frame;unsigned draw_census_rows;
     int quad_batch_available,quad_batch_enabled,vector_equal_enabled;
+    size_t raw_baseline_budget;
+    int arm_raw_baselines;
     int quad_key_verify;
     uint64_t profile_quad_key_copies,profile_quad_key_checks,profile_quad_key_verified;
     int sprite_batch_available,sprite_batch_enabled;
-    int indexed_batch_available,indexed_batch_enabled;
+    int indexed_batch_available,indexed_batch_enabled,quad_cpu_geometry;
     uint64_t indexed_batch_sequence,profile_indexed_input,profile_indexed_gpu,profile_indexed_merges;
+    uint64_t profile_cpu_geometry_quads,profile_cpu_geometry_indexed,profile_cpu_geometry_bytes;
     uint64_t profile_sprite_input,profile_sprite_gpu_draws,profile_sprite_merges;
     int code_lease_available,code_lease_enabled;
     int control_lease_enabled,control_page_watch_available;
@@ -593,6 +614,32 @@ static uint32_t memory_type(uint32_t mask,VkMemoryPropertyFlags properties) {
  * the recorder starts owning G.lock. No driver call runs under this mutex. */
 static pthread_mutex_t memory_mu=PTHREAD_MUTEX_INITIALIZER;
 static DmVkMemoryStats memory_stats={.abi_version=1,.class_count=DM_VK_MEMORY_CLASS_COUNT};
+#ifdef DM_LINUX_HOST
+static void memory_census_present(void) {
+    static const char *const names[DM_VK_MEMORY_CLASS_COUNT]={
+        "texture","sample_copy","shadow","pool","support","temporary","writeback","readback","present"
+    };
+    DmVkMemoryStats stats;
+    pthread_mutex_lock(&memory_mu);
+    stats=memory_stats;
+    pthread_mutex_unlock(&memory_mu);
+    fprintf(stderr,"[nvn-vulkan] RENDER_MEMORY_PROFILE frame=%llu total=%llu peak=%llu retired=%llu cpu_baseline=%llu",
+        (unsigned long long)G.present_count+1,(unsigned long long)stats.total_bytes,
+        (unsigned long long)stats.peak_total_bytes,(unsigned long long)G.retired_bytes,
+        (unsigned long long)stats.cpu_baseline_bytes);
+    for(unsigned i=0;i<DM_VK_MEMORY_CLASS_COUNT;i++)
+        fprintf(stderr," %s=%llu",names[i],(unsigned long long)stats.bytes[i]);
+    fputc('\n',stderr);
+    for(uint32_t i=0;i<G.texture_used;i++){
+        const VTexture *t=&G.textures[i];
+        if(!t->serial||t->allocation_size+t->sample_allocation_size+t->shadow_allocation_size<4*1024*1024)continue;
+        fprintf(stderr,"[nvn-vulkan] RENDER_MEMORY_IMAGE frame=%llu serial=%llu extent=%u,%u format=%u primary=%llu sample_copy=%llu shadow=%llu version=%llu\n",
+            (unsigned long long)G.present_count+1,(unsigned long long)t->serial,t->width,t->height,t->format,
+            (unsigned long long)t->allocation_size,(unsigned long long)t->sample_allocation_size,
+            (unsigned long long)t->shadow_allocation_size,(unsigned long long)t->version);
+    }
+}
+#endif
 static VkDeviceMemory memory_allocate(const VkMemoryAllocateInfo *info,unsigned kind) {
     if(kind>=DM_VK_MEMORY_CLASS_COUNT)die("allocation class",kind);
 #ifdef DM_LINUX_HOST
@@ -621,7 +668,13 @@ static void memory_release(VkDeviceMemory memory,uint64_t size,unsigned kind) {
 static void texture_snapshot_set(VTexture *t,uint8_t *snapshot,uint64_t size) {
     uint64_t stored_size=size;
 #ifdef DM_LINUX_HOST
-    if(snapshot)stored_size=nvn_vk_snapshot_pack(&snapshot,size);
+    if(snapshot) {
+        /* The raw representation already supports exact block comparisons.
+         * Charge every admission, even after replacement, to bound the
+         * extra storage over the entire run. */
+        if(size<=G.raw_baseline_budget)G.raw_baseline_budget-=size;
+        else stored_size=nvn_vk_snapshot_pack(&snapshot,size);
+    }
 #endif
     pthread_mutex_lock(&memory_mu);
     if(t->cpu_snapshot_size>memory_stats.cpu_baseline_bytes)die("CPU baseline ledger underflow",t->cpu_snapshot_size);
@@ -707,14 +760,17 @@ static VBuffer *temporary_named(uint64_t size,VkBufferUsageFlags usage,unsigned 
         if(G.temp_index_enabled){G.profile_temp_index_lookups++;match=nvn_retired_find(&G.temp_index,size,usage,&G.profile_temp_index_steps);}
         else for(unsigned i=0;i<G.nretired;i++)if(G.retired_buffers[i]->size==size&&G.retired_buffers[i]->usage==usage){match=i;break;}
     }
+    int zero=role!=TEMP_TEXTURE_UPLOAD;
     if(match!=UINT32_MAX){
-        b=retired_take(match);G.profile_temp_reuses++;uint64_t started=prof_now();
+        b=retired_take(match);G.profile_temp_reuses++;
         /* Preserve the original zero-initialized semantics, including bytes
-         * outside a partial upload and the tails of driver constant banks. */
-        /* Bytes at or beyond b->dirty are still zero from the previous use. */
-        memset(b->map,0,b->dirty<size?b->dirty:size);G.profile_temp_clear_ns+=prof_now()-started;
+         * outside partial uploads. Direct deswizzle overwrites the whole buffer. */
+        if(zero){
+            uint64_t started=prof_now();
+            memset(b->map,0,b->dirty<size?b->dirty:size);G.profile_temp_clear_ns+=prof_now()-started;
+        }
     }
-    if(!b){b=malloc(sizeof(*b));if(!b)die("temporary buffer allocation",size);*b=buffer_create_kind(size,usage,1,DM_VK_MEMORY_TEMP);}
+    if(!b){b=malloc(sizeof(*b));if(!b)die("temporary buffer allocation",size);*b=buffer_create_kind(size,usage,zero,DM_VK_MEMORY_TEMP);}
     b->dirty=role==TEMP_DRIVER?DRIVER_TABLE_BYTES:size;
     b->driver_shadow_valid=0;
     S.temporaries[S.ntemporary++]=b;return b;
@@ -961,6 +1017,12 @@ static void backend_init(void) {
         G.properties.limits.maxDrawIndexedIndexValue);
 #if !defined(DM_LINUX_HOST) || defined(DM_CLASSIC_RENDER_PROFILE)
     G.classic_available=G.classic_cull=getenv("DM_CLASSIC_RENDER_CULL")&&!strcmp(getenv("DM_CLASSIC_RENDER_CULL"),"1");
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+    G.terrain_skip=getenv("DM_94012_SKIP_HD_TERRAIN")&&!strcmp(getenv("DM_94012_SKIP_HD_TERRAIN"),"1");
+    const char *defer_terrain=getenv("DM_94012_DEFER_TERRAIN_CLEAR");
+    initial_color_clear.terrain=defer_terrain&&!strcmp(defer_terrain,"1");
+    G.terrain_audit=getenv("DM_94012_TERRAIN_AUDIT")&&!strcmp(getenv("DM_94012_TERRAIN_AUDIT"),"1");
+#endif
     G.classic_freeze_queries=G.classic_available&&getenv("DM_CLASSIC_HD_TERRAIN_FREEZE")&&!strcmp(getenv("DM_CLASSIC_HD_TERRAIN_FREEZE"),"1");
     G.classic_memo_available=G.classic_memo=G.classic_available&&getenv("DM_CLASSIC_PLAN_MEMO")&&!strcmp(getenv("DM_CLASSIC_PLAN_MEMO"),"1");
     G.classic_effects_available=G.classic_available&&getenv("DM_CLASSIC_ALLOW_HD_EFFECT_FREEZE")&&!strcmp(getenv("DM_CLASSIC_ALLOW_HD_EFFECT_FREEZE"),"1");
@@ -1022,9 +1084,15 @@ static void backend_init(void) {
     {const char *identity=getenv("DM_SHADER_IDENTITY_CACHE");G.enable_identity_cache=identity&&atoi(identity)!=0;}
 #ifdef DM_LINUX_HOST
     {const char *census=getenv("DM_LINUX_DRAW_CENSUS");G.draw_census_available=census&&!strcmp(census,"1");}
+    {const char *census=getenv("DM_LINUX_MEMORY_CENSUS");memory_census=census&&!strcmp(census,"1");}
+    {const char *clear=getenv("DM_LINUX_NATIVE_UNORM_CLEAR");native_unorm_clear=clear&&!strcmp(clear,"1");}
+    {const char *clear=getenv("DM_LINUX_DEFER_INITIAL_COLOR_CLEAR");initial_color_clear.large_color=clear&&!strcmp(clear,"1");}
+    {const char *upload=getenv("DM_LINUX_DIRECT_TEXTURE_STAGING");direct_texture_staging=upload&&!strcmp(upload,"1");}
     {const char *batch=getenv("DM_LINUX_INDEXED_SPRITES");G.indexed_batch_enabled=G.indexed_batch_available=batch&&!strcmp(batch,"1");}
+    {const char *geometry=getenv("DM_LINUX_QUAD_CPU_GEOMETRY");G.quad_cpu_geometry=geometry&&!strcmp(geometry,"1");}
 #ifdef DM_CLASSIC_RENDER_PROFILE
-    {const char *cached=getenv("DM_LINUX_STATIC_MENU");G.menu_scene_enabled=cached&&!strcmp(cached,"1");}
+    {const char *cached=getenv("DM_LINUX_STATIC_MENU");G.menu_scene_enabled=cached&&!strcmp(cached,"1");
+     const char *live=getenv("DM_LINUX_LIVE_CHARACTER_CREATION");G.menu_live_creation=live&&!strcmp(live,"1");}
 #endif
     {const char *batch=getenv("DM_LINUX_QUAD_BATCH");G.quad_batch_available=batch&&!strcmp(batch,"1");}
     {const char *verify=getenv("DM_LINUX_QUAD_KEY_VERIFY");G.quad_key_verify=verify&&!strcmp(verify,"1");}
@@ -1039,6 +1107,9 @@ static void backend_init(void) {
     G.disable_resource_cache=getenv("DM_DISABLE_RESOURCE_CACHE")!=NULL;
     {const char *retain=getenv("DM_VK_RETAIN_RESOURCES");G.retain_resources=!retain||atoi(retain)!=0;}
     {const char *usage=getenv("DM_VK_IMAGE_USAGE_FLAGS");G.image_usage_by_flags=!usage||atoi(usage)!=0;}
+#if defined(DM_LINUX_HOST) && defined(DM_LINUX_GAME_94012)
+    {const char *bc=getenv("DM_LINUX_NATIVE_BC");G.native_bc=bc&&!strcmp(bc,"1");}
+#endif
     G.pool_range_stats=getenv("DM_POOL_RANGE_STATS")!=NULL;
     G.pool_owned_bypass=getenv("DM_POOL_OWNED_READ_BYPASS")!=NULL;
     G.disable_binding_plans=getenv("DM_DISABLE_BINDING_PLANS")!=NULL;
@@ -1066,16 +1137,19 @@ static void backend_init(void) {
     }
     {const char *value=getenv("DM_LINUX_POOL_WINDOWS");
      if(value&&strcmp(value,"1"))die("Linux pool windows option requires 1",0);
+     pool_windows.full_scan=getenv("DM_LINUX_POOL_WINDOW_FULL_SCAN")!=NULL;
      pool_windows.enabled=value!=NULL;pool_windows.granule=4ULL*1024*1024;
      pool_windows.gpu_granule=16ULL*1024*1024;
      const char *gpu_kb=getenv("DM_LINUX_GPU_WRITE_WINDOW_KB");
      if(gpu_kb){
-         if(strcmp(gpu_kb,"4096")&&strcmp(gpu_kb,"8192")&&strcmp(gpu_kb,"16384"))die("GPU write window granule requires 4096, 8192 or 16384 KiB",0);
+         if(strcmp(gpu_kb,"4096")&&strcmp(gpu_kb,"8192")&&strcmp(gpu_kb,"16384")&&strcmp(gpu_kb,"32768"))
+             die("GPU write window granule requires 4096, 8192, 16384 or 32768 KiB",0);
          pool_windows.gpu_granule=(uint64_t)atoi(gpu_kb)*1024;
      }
      const char *kb=getenv("DM_LINUX_POOL_WINDOW_KB");
      if(kb){
-         if(strcmp(kb,"64")&&strcmp(kb,"256")&&strcmp(kb,"1024")&&strcmp(kb,"4096"))die("Linux pool window granule requires 64, 256, 1024 or 4096 KiB",0);
+         if(strcmp(kb,"64")&&strcmp(kb,"256")&&strcmp(kb,"512")&&strcmp(kb,"1024")&&strcmp(kb,"4096"))
+             die("Linux read window granule requires 64, 256, 512, 1024 or 4096 KiB",0);
          pool_windows.granule=(uint64_t)atoi(kb)*1024;
      }
      const char *gpu=getenv("DM_LINUX_GPU_WRITE_WINDOWS");
@@ -1126,6 +1200,9 @@ static void backend_init(void) {
     G.state.ds.fail_f=G.state.ds.fail_b=G.state.ds.zfail_f=G.state.ds.zfail_b=G.state.ds.zpass_f=G.state.ds.zpass_b=NVN_STENCIL_OP_KEEP;
     G.state.stencil_compare[0]=G.state.stencil_compare[1]=G.state.stencil_write[0]=G.state.stencil_write[1]=UINT32_MAX;
     fprintf(stderr,"[nvn-vulkan] initialized %s\n",G.properties.deviceName);
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+    G.arm_raw_baselines=1;
+#endif
     G.profile_start_ns=dm_android_nvn_clock_ns();
     pipeline_worker_start();
 }
@@ -1293,17 +1370,25 @@ static void backing_upload_wait(VPool *pool,uint64_t offset,uint64_t size) {
         }
     }
 }
-static void pool_output_wait(uint64_t address,uint64_t size) {
-    if(G.render_slots<2||!size)return;
+static int submission_outputs_overlap(const VkSubmission *sub,Range range) {
+    for(int i=0;i<sub->nwrites;i++)
+        if(overlap(range.addr,range.size,sub->writes[i].addr,sub->writes[i].size))return 1;
+    for(int i=0;i<sub->ncounter;i++)if(sub->counter_ops[i].kind>=2)
+        if(overlap(range.addr,range.size,sub->counter_ops[i].address,16))return 1;
+    for(int i=0;i<sub->nevents;i++)
+        if(overlap(range.addr,range.size,(uint64_t)(uintptr_t)sub->events[i].addr,4))return 1;
+    return 0;
+}
+static int pool_has_inflight_output(Range range) {
     for(unsigned k=0;k<NVN_VK_CONTEXT_COUNT;k++){
         VkSubmission *sub=submission_context(k);if(sub==G.current_submission||!ctx_busy(sub))continue;
-        int conflict=0;
-        for(int i=0;i<sub->nwrites&&!conflict;i++)conflict=overlap(address,size,sub->writes[i].addr,sub->writes[i].size);
-        for(int i=0;i<sub->ncounter&&!conflict;i++)if(sub->counter_ops[i].kind>=2)
-            conflict=overlap(address,size,sub->counter_ops[i].address,16);
-        for(int i=0;i<sub->nevents&&!conflict;i++)conflict=overlap(address,size,(uint64_t)(uintptr_t)sub->events[i].addr,4);
-        if(conflict){G.profile_output_waits++;async_drain_locked();return;}
+        if(submission_outputs_overlap(sub,range))return 1;
     }
+    return 0;
+}
+static void pool_output_wait(uint64_t address,uint64_t size) {
+    if(G.render_slots<2||!size||!pool_has_inflight_output((Range){address,size}))return;
+    G.profile_output_waits++;async_drain_locked();
 }
 static int fully_gpu_owned(Range range) {
     return nvn_vk_pool_fully_gpu_owned(range.addr,range.size,S.writes,(size_t)S.nwrites);
@@ -1818,6 +1903,14 @@ static void submission_complete_effects(VkSubmission *sub) {
        Range r=G.enable_writeback_coalesce?(Range){sub->writeback_plan[i].addr,sub->writeback_plan[i].size}:sub->writes[i];
        uint64_t off=0;VPool *p=pool_resident_find(r.addr,r.size,&off);
        if(!p || !p->v.map || (G.enable_writeback_coalesce && p->serial!=sub->writeback_plan[i].pool_serial))die("writeback pool lifetime",r.addr);
+#ifdef DM_LINUX_HOST
+       if(G.publication_probe&&!G.enable_writeback_coalesce&&r.size>=65536&&G.present_count%60==0){
+           uint64_t offset=0;VPool *owner=pool_find(r.addr,r.size,&offset);
+           fprintf(stderr,"[nvn-vulkan] WRITEBACK_OWNER_PROFILE epoch=%llu bytes=%llu pool_serial=%llu pool_bytes=%llu pool_offset=%llu flags=%#x tiles=%d staged=%d cpu_payload=%d\n",
+               (unsigned long long)sub->epoch,(unsigned long long)r.size,(unsigned long long)owner->serial,
+               (unsigned long long)owner->size,(unsigned long long)offset,owner->flags,owner->gpu_windows,sub->wb_staged,sub->write_cpu[i]!=NULL);
+       }
+#endif
        /* The real fence has completed; prepare preserves dirty generations
         * while avoiding a write fault on each protected guest page. */
        int alias_ready=0;
@@ -2210,6 +2303,57 @@ void mtl_finish(void) { mtl_init(); pthread_mutex_lock(&G.lock); async_drain_loc
 void mtl_drain(void) { mtl_finish(); }
 
 static int native_astc(int nvn) { return nvn>=NVN_FORMAT_RGBA_ASTC_4x4 && nvn<=NVN_FORMAT_RGBA_ASTC_12x12_SRGB; }
+static int texture_is_native_bc(const VTexture *t) {
+    return t->format>=VK_FORMAT_BC1_RGB_UNORM_BLOCK&&t->format<=VK_FORMAT_BC7_SRGB_BLOCK;
+}
+
+static const VkImageUsageFlags texture_sampled_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+
+static VkFormat texture_native_bc_format(const tex_t *source) {
+    static const VkFormat formats[] = {
+        VK_FORMAT_BC1_RGB_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+        VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK,
+        VK_FORMAT_BC1_RGB_SRGB_BLOCK, VK_FORMAT_BC1_RGBA_SRGB_BLOCK,
+        VK_FORMAT_BC2_SRGB_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK,
+        VK_FORMAT_BC4_UNORM_BLOCK, VK_FORMAT_BC4_SNORM_BLOCK,
+        VK_FORMAT_BC5_UNORM_BLOCK, VK_FORMAT_BC5_SNORM_BLOCK,
+        VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_BC7_SRGB_BLOCK,
+        VK_FORMAT_BC6H_SFLOAT_BLOCK, VK_FORMAT_BC6H_UFLOAT_BLOCK,
+    };
+    unsigned index=(unsigned)source->d.format-NVN_FORMAT_RGB_DXT1;
+    if(index>=sizeof(formats)/sizeof(formats[0]) || source->d.target!=NVN_TEXTURE_TARGET_2D ||
+       source->d.depth!=1 || source->L.layers!=1 || source->d.samples>1 ||
+       (source->d.flags&~NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT))
+        return VK_FORMAT_UNDEFINED;
+    VkFormat format=formats[index];
+    const VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if((format_properties(format).optimalTilingFeatures&needed)!=needed)
+        return VK_FORMAT_UNDEFINED;
+    VkImageFormatProperties limits;
+    if(vkGetPhysicalDeviceImageFormatProperties(G.physical,format,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,
+            texture_sampled_usage,0,&limits)!=VK_SUCCESS ||
+       source->d.width>limits.maxExtent.width || source->d.height>limits.maxExtent.height ||
+       source->d.levels>limits.maxMipLevels || !(limits.sampleCounts&VK_SAMPLE_COUNT_1_BIT))
+        return VK_FORMAT_UNDEFINED;
+    return format;
+}
+
+static VkFormat texture_decoded_bc_format(uint32_t decoded) {
+    switch(decoded) {
+    case 10:return VK_FORMAT_R8_UNORM;
+    case 12:return VK_FORMAT_R8_SNORM;
+    case 30:return VK_FORMAT_R8G8_UNORM;
+    case 32:return VK_FORMAT_R8G8_SNORM;
+    case 70:return VK_FORMAT_R8G8B8A8_UNORM;
+    case 71:return VK_FORMAT_R8G8B8A8_SRGB;
+    case 115:return VK_FORMAT_R16G16B16A16_SFLOAT;
+    default:die("BC decoded format",decoded);return VK_FORMAT_UNDEFINED;
+    }
+}
+
 static VkFormat format(int nvn) {
     /* NVN groups the fourteen linear formats before the fourteen sRGB
      * formats; Vulkan interleaves UNORM and SRGB for each block geometry. */
@@ -2383,6 +2527,56 @@ static uint32_t texture_table_slot(uint64_t serial,int *found) {
     if(first!=UINT32_MAX){*found=0;return first;}
     die("texture registry capacity",serial);return 0;
 }
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+static int terrain_atlas(const tex_t *source) {
+    return source->d.target==NVN_TEXTURE_TARGET_2D&&source->d.format==NVN_FORMAT_RGBA8&&
+        source->d.width==1792&&source->d.height==1792&&source->L.layers==1&&source->L.size==0xf50000;
+}
+#endif
+#ifdef DM_LINUX_HOST
+static int clear_unorm_bytes(unsigned format) {
+    switch(format){
+        case NVN_FORMAT_R8:return 1;
+        case NVN_FORMAT_RG8:return 2;
+        case NVN_FORMAT_RGBA8:return 4;
+        default:return 0;
+    }
+}
+static int clear_uint8_bytes(unsigned format) {
+    switch(format){
+        case NVN_FORMAT_R8UI:return 1;
+        case NVN_FORMAT_RG8UI:return 2;
+        case NVN_FORMAT_RGBA8UI:return 4;
+        default:return 0;
+    }
+}
+static InitialColorClear *initial_clear_slot(uint64_t serial,int create) {
+    if(!serial)return NULL;
+    InitialColorClear *empty=NULL;
+    for(unsigned i=0;i<sizeof initial_color_clear.pending/sizeof initial_color_clear.pending[0];i++){
+        InitialColorClear *slot=&initial_color_clear.pending[i];
+        if(slot->serial==serial)return slot;
+        if(!slot->serial&&!empty)empty=slot;
+    }
+    return create?empty:NULL;
+}
+static void initial_clear_image(VTexture *t,const VkClearColorValue *value,uint64_t writes) {
+    const VkImageSubresourceRange level0={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+    all_barrier();texture_transition(t,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdClearColorImage(S.command,t->image,t->layout,value,1,&level0);
+    G.attachment_stats.transfer_clears++;
+    t->cpu_owned=0;t->version+=writes;t->other_version+=writes;
+}
+static int initial_clear_materialize(VTexture *t) {
+    if(!initial_color_clear.terrain&&!initial_color_clear.large_color)return 0;
+    InitialColorClear *slot=initial_clear_slot(t->serial,0);
+    if(!slot)return 0;
+    InitialColorClear clear=*slot;*slot=(InitialColorClear){0};
+    initial_clear_image(t,&clear.value,clear.writes);
+    initial_color_clear.materialized++;
+    return 1;
+}
+#endif
 static TextureRef texture_reference(VTexture *t) {
     return (TextureRef){(uint32_t)(t-G.textures),t->incarnation};
 }
@@ -2393,12 +2587,97 @@ static VTexture *texture_reference_get(TextureRef ref) {
 static uint64_t texture_derived_release(VTexture *t);
 #include "nvn_vk_texture_lifetime.inc"
 #include "nvn_vk_image_usage.inc"
-static VTexture *texture_acquire(const tex_t *source,int upload,TextureRef ref) {
+static uint64_t texture_stage_upload(VTexture *t,const tex_t *source,const uint8_t *upload_memory,int decode_bc) {
+    uint64_t staged=0;
+    for(unsigned layer=0;layer<source->L.layers;layer++)for(unsigned level=0;level<source->d.levels;level++) {
+        uint32_t w=t->width>>level,h=t->height>>level,z=t->depth>>level;if(!w)w=1;if(!h)h=1;if(!z)z=1;
+        int bw=1,bh=1; int bb=nvn_fmt_bpb(source->d.format,&bw,&bh); if(!bb)die("texture block size",source->d.format);
+        uint64_t row=(uint64_t)((w+bw-1)/bw)*bb,rows=(h+bh-1)/bh;
+        if(source->d.flags&NVN_TEXTURE_FLAGS_LINEAR)die("linear texture upload layout",source->d.flags);
+        VkImageAspectFlags upload_aspect=aspect(t->format);
+        uint64_t linear_bytes=row*rows*z;
+        VBuffer *staging=NULL;
+#ifdef DM_LINUX_HOST
+        if(direct_texture_staging&&!decode_bc&&!(upload_aspect&VK_IMAGE_ASPECT_STENCIL_BIT))
+            staging=temporary_named(linear_bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,TEMP_TEXTURE_UPLOAD);
+#endif
+        uint8_t *linear=staging?staging->map:malloc(linear_bytes);
+        if(!linear)die("texture decode allocation",linear_bytes);
+        if(nvn_deswizzle(&source->d,level,layer,upload_memory,linear,row))die("Tegra texture deswizzle",level);
+        if(upload_aspect&VK_IMAGE_ASPECT_STENCIL_BIT){
+            uint64_t pixels=(uint64_t)w*h*z;
+            if((t->format!=VK_FORMAT_D24_UNORM_S8_UINT||bb!=4)&&(t->format!=VK_FORMAT_D32_SFLOAT_S8_UINT||bb!=8))die("packaged depth/stencil upload format",source->d.format);
+            VBuffer *split=temporary(pixels*5,VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            staged+=pixels*5;
+            for(uint64_t i=0;i<pixels;i++){
+                uint32_t depth;memcpy(&depth,linear+i*bb,4);
+                if(bb==4){split->map[pixels*4+i]=(uint8_t)(depth>>24);depth&=0xffffff;}
+                else split->map[pixels*4+i]=linear[i*bb+4];
+                memcpy(split->map+i*4,&depth,4);
+            }
+            free(linear);
+            VkBufferImageCopy copies[2]={
+                {.imageSubresource={VK_IMAGE_ASPECT_DEPTH_BIT,level,layer,1},.imageExtent={w,h,z}},
+                {.bufferOffset=pixels*4,.imageSubresource={VK_IMAGE_ASPECT_STENCIL_BIT,level,layer,1},.imageExtent={w,h,z}}};
+            vkCmdCopyBufferToImage(S.command,split->b,t->image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,2,copies);continue;
+        }
+        uint64_t upload_bytes=decode_bc?(uint64_t)w*h*z*t->bpp:linear_bytes;
+        staged+=upload_bytes;
+        if(!staging){
+            staging=temporary(upload_bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            if(decode_bc){for(unsigned slice=0;slice<z;++slice)if(nvn_bc_decode(source->d.format,linear+slice*row*rows,row,w,h,staging->map+(size_t)slice*w*h*t->bpp,(size_t)w*t->bpp))die("BC decode",source->d.format);}
+            else memcpy(staging->map,linear,upload_bytes);
+            free(linear);
+        }
+        VkBufferImageCopy copy={.imageSubresource={upload_aspect,level,layer,1},.imageExtent={w,h,z}};
+        vkCmdCopyBufferToImage(S.command,staging->b,t->image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+    }
+    return staged;
+}
+
+/* Any operation that can write or reinterpret the texture requests decoded
+ * backing first. Thus a native BC image always represents the last CPU
+ * snapshot. Use its immutable bytes even when later CPU writes are pending. */
+static void texture_fallback_bc(VTexture *t) {
+    if(!t->cpu_owned || !t->cpu_snapshot || t->cpu_snapshot_raw_size!=t->source.L.size ||
+       t->before_storage || t->sample_copy || t->shadow)
+        die("native BC fallback ownership",t->serial);
+    uint32_t decoded_format;
+    int decoded_bpp;
+    if(!nvn_bc_unpacked(t->source.d.format,&decoded_format,&decoded_bpp))
+        die("native BC fallback format",t->source.d.format);
+    uint8_t *scratch=NULL;
+    const uint8_t *baseline=nvn_vk_snapshot_open(t->cpu_snapshot,t->cpu_snapshot_size,t->cpu_snapshot_raw_size,&scratch);
+    if(!baseline)die("native BC fallback snapshot",t->serial);
+    VTexture decoded=*t;
+    decoded.format=texture_decoded_bc_format(decoded_format);
+    decoded.bpp=decoded_bpp;
+    /* This image can now be used by the storage path. Allocate its supported
+     * STORAGE usage now so both operations share the single promotion slot. */
+    decoded.usage=texture_initial_usage(&decoded,1);
+    decoded.layout=VK_IMAGE_LAYOUT_UNDEFINED;
+    decoded.mixed=0;
+    memset(decoded.lvl,0,sizeof decoded.lvl);
+    texture_image_allocate(&decoded,decoded.usage,&decoded.image,&decoded.memory,&decoded.view,&decoded.allocation_size);
+    uint64_t probe_started=resource_probe_now();
+    resource_probe_transfer();
+    all_barrier();
+    texture_transition(&decoded,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    uint64_t staged=texture_stage_upload(&decoded,&decoded.source,baseline,1);
+    free(scratch);
+    texture_adopt_backing(t,&decoded);
+    G.native_bc_fallbacks++;
+    G.uploads++;
+    resource_probe_upload(t,&t->source,probe_started,staged);
+}
+
+static VTexture *texture_acquire(const tex_t *source,int upload,TextureRef ref,int sample_bc) {
     if(!source || !source->serial) die("texture serial",0);
     VTexture *t=texture_reference_get(ref);int found=0;uint32_t registry_slot=0;
     if(t&&t->serial!=source->serial)die("texture reference serial",source->serial);
     if(!t){registry_slot=texture_table_slot(source->serial,&found);if(found)t=&G.textures[G.texture_table[registry_slot]-1];}
     if(t) {
+        if(texture_is_native_bc(t)&&!sample_bc)texture_fallback_bc(t);
         uint32_t decoded_format;int decoded_bpp;
         if(upload&&!t->cpu_owned&&t->cpu_snapshot&&(native_astc(source->d.format)||nvn_bc_unpacked(source->d.format,&decoded_format,&decoded_bpp))&&nvn_dirty_since(source->mem,source->L.size,t->upload_stamp)){
             refresh_compressed_cpu(t,source);return t;
@@ -2419,30 +2698,29 @@ static VTexture *texture_acquire(const tex_t *source,int upload,TextureRef ref) 
     t=&G.textures[resident_slot];memset(t,0,sizeof(*t));t->serial=source->serial;t->incarnation=++G.texture_incarnation;
     G.ntexture++;G.texture_table[registry_slot]=resident_slot+1;t->source=*source;t->version=1;
     t->width=source->d.width; t->height=one?1:source->d.height;t->depth=volume?source->d.depth:1;t->layout=VK_IMAGE_LAYOUT_UNDEFINED;
-    uint32_t metal_format=0; int decompressed_bpp=0;
-    int bc=nvn_bc_unpacked(source->d.format,&metal_format,&decompressed_bpp);
-    if(bc) {
-        switch(metal_format) { case 10:t->format=VK_FORMAT_R8_UNORM;break;case 12:t->format=VK_FORMAT_R8_SNORM;break;
-          case 30:t->format=VK_FORMAT_R8G8_UNORM;break;case 32:t->format=VK_FORMAT_R8G8_SNORM;break;
-          case 70:t->format=VK_FORMAT_R8G8B8A8_UNORM;break;case 71:t->format=VK_FORMAT_R8G8B8A8_SRGB;break;
-          case 115:t->format=VK_FORMAT_R16G16B16A16_SFLOAT;break;default:die("BC decoded format",metal_format); }
-        t->bpp=decompressed_bpp;
-    } else { t->format=format(source->d.format); t->bpp=source->L.bpb; }
-    VkFormatProperties fp=format_properties(t->format);
-    VkImageUsageFlags usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
-    if(aspect(t->format)&VK_IMAGE_ASPECT_DEPTH_BIT){usage|=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;if(G.depth_order)usage|=VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;}
-    else if(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) usage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    int attachment_image=(usage&(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))!=0;
-    /* Retain STORAGE for guest IMAGE textures. A first late storage binding
-     * otherwise upgrades the allocation, preserving all subresources. */
-    if((fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)&&
-       (!(G.image_usage_by_flags||(G.diag_img_usage>=1&&attachment_image))||(source->d.flags&NVN_TEXTURE_FLAGS_IMAGE)))usage|=VK_IMAGE_USAGE_STORAGE_BIT;
-    if(G.feedback_layout && attachment_image && G.diag_img_usage<2)usage|=VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
-    usage=texture_compact_usage(t,usage);
+    uint32_t decoded_format=0;
+    int decoded_bpp=0;
+    int bc=nvn_bc_unpacked(source->d.format,&decoded_format,&decoded_bpp);
+    VkFormat native_bc=(bc&&upload&&sample_bc)?texture_native_bc_format(source):VK_FORMAT_UNDEFINED;
+    if(native_bc!=VK_FORMAT_UNDEFINED) {
+        t->format=native_bc;
+        t->bpp=source->L.bpb;
+    } else if(bc) {
+        t->format=texture_decoded_bc_format(decoded_format);
+        t->bpp=decoded_bpp;
+    } else {
+        t->format=format(source->d.format);
+        t->bpp=source->L.bpb;
+    }
+    VkImageUsageFlags usage=texture_initial_usage(t,0);
     t->usage=usage;
     if(usage&VK_IMAGE_USAGE_STORAGE_BIT)G.image_usage_storage++;
-    else if(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)G.image_usage_omitted++;
+    else if(format_properties(t->format).optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)G.image_usage_omitted++;
     texture_image_allocate(t,usage,&t->image,&t->memory,&t->view,&t->allocation_size);
+#ifdef DM_LINUX_HOST
+    /* The original ClearTexture makes this GPU-owned before any sample. */
+    if(initial_clear_materialize(t))return t;
+#endif
     if(native_astc(source->d.format)) {
         static unsigned native_count;
         if(++native_count<=8||!(native_count%128))fprintf(stderr,"[nvn-vulkan] ASTC_NATIVE images=%u serial=%llu nvn_format=%#x vk_format=%u extent=%u,%u levels=%u layers=%u allocation_bytes=%llu runtime_bc_decode=0\n",
@@ -2455,6 +2733,7 @@ upload_existing:
         uint64_t upload_cpu=G.texture_upload_profile?dm_android_nvn_thread_cpu_ns():0;
         uint32_t decoded_format=0;int decoded_bpp=0;
         int upload_bc=nvn_bc_unpacked(source->d.format,&decoded_format,&decoded_bpp);
+        int decode_bc=upload_bc&&!texture_is_native_bc(t);
         VPool *source_pool=source->mem?pool_find((uint64_t)(uintptr_t)source->mem,source->L.size,NULL):NULL;
         if(!source_pool) die("packaged texture storage",source->serial);
         // Protect before reading and stamp before protection: any later CPU
@@ -2488,38 +2767,10 @@ upload_existing:
         all_barrier();texture_transition(t,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         uint64_t decode_start=dm_android_nvn_clock_ns();
         uint64_t decode_cpu=G.texture_upload_profile?dm_android_nvn_thread_cpu_ns():0;
-        for(unsigned layer=0;layer<source->L.layers;layer++)for(unsigned level=0;level<source->d.levels;level++) {
-            uint32_t w=t->width>>level,h=t->height>>level,z=t->depth>>level;if(!w)w=1;if(!h)h=1;if(!z)z=1;
-            int bw=1,bh=1; int bb=nvn_fmt_bpb(source->d.format,&bw,&bh); if(!bb)die("texture block size",source->d.format);
-            uint64_t row=(uint64_t)((w+bw-1)/bw)*bb,rows=(h+bh-1)/bh;
-            uint8_t *linear=malloc(row*rows*z); if(!linear)die("texture decode allocation",row*rows*z);
-            if(source->d.flags&NVN_TEXTURE_FLAGS_LINEAR) { free(linear); die("linear texture upload layout",source->d.flags); }
-            if(nvn_deswizzle(&source->d,level,layer,upload_memory,linear,row))die("Tegra texture deswizzle",level);
-            VkImageAspectFlags upload_aspect=aspect(t->format);
-            if(upload_aspect&VK_IMAGE_ASPECT_STENCIL_BIT){
-                uint64_t pixels=(uint64_t)w*h*z;
-                if((t->format!=VK_FORMAT_D24_UNORM_S8_UINT||bb!=4)&&(t->format!=VK_FORMAT_D32_SFLOAT_S8_UINT||bb!=8))die("packaged depth/stencil upload format",source->d.format);
-                VBuffer *split=temporary(pixels*5,VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-                probe_staged+=pixels*5;
-                for(uint64_t i=0;i<pixels;i++){
-                    uint32_t depth;memcpy(&depth,linear+i*bb,4);
-                    if(bb==4){split->map[pixels*4+i]=(uint8_t)(depth>>24);depth&=0xffffff;}
-                    else split->map[pixels*4+i]=linear[i*bb+4];
-                    memcpy(split->map+i*4,&depth,4);
-                }
-                free(linear);
-                VkBufferImageCopy copies[2]={
-                    {.imageSubresource={VK_IMAGE_ASPECT_DEPTH_BIT,level,layer,1},.imageExtent={w,h,z}},
-                    {.bufferOffset=pixels*4,.imageSubresource={VK_IMAGE_ASPECT_STENCIL_BIT,level,layer,1},.imageExtent={w,h,z}}};
-                vkCmdCopyBufferToImage(S.command,split->b,t->image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,2,copies);continue;
-            }
-            uint64_t upload_bytes=upload_bc?(uint64_t)w*h*z*t->bpp:row*rows*z;
-            probe_staged+=upload_bytes;
-            VBuffer *staging=temporary(upload_bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-            if(upload_bc) {for(unsigned slice=0;slice<z;++slice)if(nvn_bc_decode(source->d.format,linear+slice*row*rows,row,w,h,staging->map+(size_t)slice*w*h*t->bpp,(size_t)w*t->bpp))die("BC decode",source->d.format); }
-            else memcpy(staging->map,linear,upload_bytes); free(linear);
-            VkBufferImageCopy copy={.imageSubresource={upload_aspect,level,layer,1},.imageExtent={w,h,z}};
-            vkCmdCopyBufferToImage(S.command,staging->b,t->image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+        probe_staged=texture_stage_upload(t,source,upload_memory,decode_bc);
+        if(texture_is_native_bc(t)) {
+            G.native_bc_uploads++;
+            G.native_bc_bytes+=probe_staged;
         }
         /* Staging owns every upload byte now. Compact only the immutable CPU
          * comparison copy, after all mip/layer reads of the raw snapshot. */
@@ -2528,7 +2779,7 @@ upload_existing:
         if(G.texture_upload_profile&&dm_android_nvn_clock_ns()-upload_started>10000000)
             fprintf(stderr,"[nvn-vulkan] TEX_UPLOAD_PROFILE frame=%llu serial=%llu format=%u extent=%u,%u levels=%u source_bytes=%llu pool_bytes=%llu shared=%d bc_decode=%d wall_ms=%.3f thread_cpu_ms=%.3f decode_wall_ms=%.3f decode_cpu_ms=%.3f\n",
                 (unsigned long long)G.present_count+1,(unsigned long long)source->serial,source->d.format,source->d.width,source->d.height,source->d.levels,
-                (unsigned long long)source->L.size,(unsigned long long)source_pool->size,source_pool->v.external_fd_plus_one!=0,upload_bc,
+                (unsigned long long)source->L.size,(unsigned long long)source_pool->size,source_pool->v.external_fd_plus_one!=0,decode_bc,
                 (dm_android_nvn_clock_ns()-upload_started)/1e6,(dm_android_nvn_thread_cpu_ns()-upload_cpu)/1e6,
                 (dm_android_nvn_clock_ns()-decode_start)/1e6,(dm_android_nvn_thread_cpu_ns()-decode_cpu)/1e6);
         resource_probe_upload(t,source,probe_started,probe_staged);
@@ -2537,14 +2788,35 @@ upload_existing:
     return t;
 }
 static VTexture *texture_get(const tex_t *source,int upload) {
-    return texture_acquire(source,upload,(TextureRef){0});
+    return texture_acquire(source,upload,(TextureRef){0},0);
 }
-static VTexture *slot_texture(TSlot *slot,int upload) {
+static VTexture *slot_texture_use(TSlot *slot,int upload,int sampled) {
     /* Ghost candidates retain the original draw's image incarnation/version.
      * Re-uploading CPU storage here could both change that image and end the
      * pass recursively; replay samples the already validated resident image. */
     if(ghost.busy)upload=0;
-    VTexture *t=texture_acquire(&slot->texture,upload,slot->resident);slot->resident=texture_reference(t);return t;
+    int sample_bc=G.native_bc&&sampled&&!G.trace_frame;
+    if(sample_bc&&slot->has_view&&((slot->view.set_target&&slot->view.target!=NVN_TEXTURE_TARGET_2D)||
+       slot->view.depth_mode))sample_bc=0;
+    if(sample_bc&&slot->texture.d.format>=NVN_FORMAT_RGB_DXT1&&slot->texture.d.format<=NVN_FORMAT_BPTC_UFLOAT) {
+        uint64_t serial=slot->texture.serial;
+        for(int i=0;i<G.state.rt.n;i++)
+            if(G.state.rt.color[i]&&G.state.rt.color[i]->serial==serial)sample_bc=0;
+    }
+    if(ghost.busy)sample_bc=1;
+    VTexture *t=texture_acquire(&slot->texture,upload,slot->resident,sample_bc);
+    slot->resident=texture_reference(t);
+    return t;
+}
+static VTexture *slot_texture(TSlot *slot,int upload) {
+    return slot_texture_use(slot,upload,1);
+}
+static VTexture *shader_slot_texture(VShader *shader,unsigned binding,TSlot *slot) {
+    const NvnVkImageType *type=&shader->image_types[binding];
+    uint64_t bit=1ull<<binding;
+    int sampled=shader->b[binding].kind==4&&!(shader->dref_bindings&bit)&&
+        (!(shader->image_type_mask&bit)||(type->dim==1&&!type->arrayed&&!type->multisampled));
+    return slot_texture_use(slot,1,sampled);
 }
 static uint64_t texture_derived_release(VTexture *t) {
     uint64_t freed=(t->shadow?t->shadow_allocation_size:0)+(t->sample_copy?t->sample_allocation_size:0);
@@ -2562,6 +2834,12 @@ static uint64_t texture_derived_release(VTexture *t) {
 void mtl_tex_release(tex_t *source) {
     if(G.active) die("texture release during submission",source->serial);
     pthread_mutex_lock(&G.lock);int legacy=!texture_lifetime.retire_limit&&!texture_lifetime.cache_limit;
+#ifdef DM_LINUX_HOST
+    if(initial_color_clear.terrain||initial_color_clear.large_color){
+        InitialColorClear *slot=initial_clear_slot(source->serial,0);
+        if(slot){*slot=(InitialColorClear){0};initial_color_clear.discarded++;}
+    }
+#endif
     if(legacy)async_drain_locked();
     int found=0;uint32_t slot=texture_table_slot(source->serial,&found);
     if(found){VTexture *t=&G.textures[G.texture_table[slot]-1];
@@ -2764,6 +3042,65 @@ static uint64_t shader_code_hash(uint64_t hash,const uint8_t *code,uint32_t size
     for(uint32_t i=0;i<size;i++){hash^=code[i];hash*=1099511628211ULL;}return hash;
 }
 static const uint8_t *indexed_control(const uint8_t *entry) {return entry+(G.shader_index_version==2?24:20);}
+
+static void shader_index_build(uint32_t count) {
+    size_t capacity=G.shader_entry_capacity,cursor=12;
+    memset(G.shader_entries,0,capacity*sizeof(*G.shader_entries));
+    for(uint32_t i=0;i<count;i++){
+        nvn_shader_index_record record;
+        if(!nvn_shader_index_read(G.shader_index,G.index_bytes,G.shader_index_version,&cursor,&record))die("shader index record validation",i);
+        const uint8_t *entry=record.entry;
+        // Legacy v1 records own a complete raw slot. Only v2 uses the declared control length.
+        uint64_t hash=G.shader_index_version==1?control_hash_bytes(record.control,record.stage,0x880):control_hash(record.control,record.stage);
+        if(record.code_size)hash=shader_code_hash(hash,record.code,record.code_size);
+        size_t slot=hash&(capacity-1);
+        while(G.shader_entries[slot].entry){
+            if(G.shader_entries[slot].hash==hash){
+                size_t old_cursor=(size_t)(G.shader_entries[slot].entry-G.shader_index);
+                nvn_shader_index_record previous;
+                if(!nvn_shader_index_read(G.shader_index,G.index_bytes,G.shader_index_version,&old_cursor,&previous))die("shader index previous record",i);
+                if(nvn_shader_index_equal(&record,&previous))break;
+            }
+            slot=(slot+1)&(capacity-1);
+        }
+        if(!G.shader_entries[slot].entry)G.shader_entries[slot]=(ShaderEntry){entry,hash};
+    }
+    if(cursor!=G.index_bytes)die("shader index trailing data",cursor);
+    fprintf(stderr,"[nvn-vulkan] SHADER_CONTROL_INDEX version=%u entries=%u slots=%zu bytes=%zu full_code_verified=%d\n",
+            G.shader_index_version,count,capacity,capacity*sizeof(*G.shader_entries),G.shader_index_version==2);
+}
+
+#ifdef DM_LINUX_HOST
+/* The directory is an opt-in prepared hint. Keep record order, validate the
+ * complete span, and defer archive reads to a candidate with the same hash. */
+static int shader_index_load_hints(uint32_t count) {
+    const char *path=getenv("DM_LINUX_SHADER_LOOKUP");
+    if(!path||!*path||!G.shader_index_direct_mapped||G.shader_index_version!=2)return 0;
+    FILE *file=fopen(path,"rb");
+    if(!file)return 0;
+    struct { char magic[8];uint32_t bytes,count; } header;
+    struct { uint64_t hash;uint32_t offset,code_bytes; } hint;
+    size_t capacity=G.shader_entry_capacity,cursor=12;
+    int ok=fread(&header,sizeof header,1,file)==1 && !memcmp(header.magic,"DMVKHNT1",8) &&
+        header.bytes==G.index_bytes && header.count==count;
+    for(uint32_t i=0;ok&&i<count;i++){
+        if(fread(&hint,sizeof hint,1,file)!=1||hint.offset!=cursor||!hint.code_bytes||
+           hint.code_bytes>16*1024*1024||24+0x880+hint.code_bytes>G.index_bytes-cursor){
+            ok=0;
+            break;
+        }
+        size_t slot=hint.hash&(capacity-1);
+        while(G.shader_entries[slot].entry)slot=(slot+1)&(capacity-1);
+        G.shader_entries[slot]=(ShaderEntry){G.shader_index+cursor,hint.hash};
+        cursor+=24+0x880+hint.code_bytes;
+    }
+    ok=ok&&cursor==G.index_bytes&&fgetc(file)==EOF&&!ferror(file);
+    fclose(file);
+    if(ok)fprintf(stderr,"[nvn-vulkan] SHADER_LOOKUP_HINTS entries=%u archive_bytes=%zu live_control_and_code_check=1\n",count,G.index_bytes);
+    return ok;
+}
+#endif
+
 static BindingPlan *binding_plan_compile(VShader *s) {
     size_t bytes=sizeof(BindingPlan)+(size_t)s->h.nb*sizeof(BindingResource);
     BindingPlan *plan=calloc(1,bytes);if(!plan)die("shader binding plan allocation",bytes);
@@ -2789,7 +3126,10 @@ static const uint8_t *shader_entry(const void *control,uint32_t stage,uint64_t a
          * Keep exact bytes in reclaimable SD mappings instead of anonymous RAM. */
         const char *backing=getenv("DM_LINUX_SHADER_FILE_BACKING");
         if(backing&&!strcmp(backing,"1"))G.shader_index=read_index_mapping(&G.index_bytes);
-        if(G.shader_index)fprintf(stderr,"[nvn-vulkan] LINUX_SHADER_INDEX_DIRECT_MAPPED bytes=%zu\n",G.index_bytes);
+        if(G.shader_index){
+            G.shader_index_direct_mapped=1;
+            fprintf(stderr,"[nvn-vulkan] LINUX_SHADER_INDEX_DIRECT_MAPPED bytes=%zu\n",G.index_bytes);
+        }
         else {
             G.shader_index=read_file("shader_index.bin",&G.index_bytes);
         if(backing&&!strcmp(backing,"1")) {
@@ -2811,30 +3151,16 @@ static const uint8_t *shader_entry(const void *control,uint32_t stage,uint64_t a
         if(h[0]!=0x494b5644 || (h[1]!=1&&h[1]!=2) || (h[1]==1 && G.index_bytes!=12+(size_t)h[2]*(20+0x880)))die("shader index schema",h[0]);
         G.shader_index_version=h[1];
         if(G.shader_code_identity && h[1]!=2)die("title requires full-code shader identity",h[1]); }
+    uint32_t count=((uint32_t *)G.shader_index)[2];
     if(!G.shader_entries){
-        uint32_t count=((uint32_t *)G.shader_index)[2];if(count>1000000)die("shader control index count",count);
+        if(count>1000000)die("shader control index count",count);
         size_t capacity=16;while(capacity<(size_t)count*2)capacity*=2;
         G.shader_entries=calloc(capacity,sizeof(*G.shader_entries));if(!G.shader_entries)die("shader control index allocation",capacity);
-        G.shader_entry_capacity=capacity;size_t cursor=12;
-        for(uint32_t i=0;i<count;i++){
-            nvn_shader_index_record record;
-            if(!nvn_shader_index_read(G.shader_index,G.index_bytes,G.shader_index_version,&cursor,&record))die("shader index record validation",i);
-            const uint8_t *entry=record.entry;
-            // Legacy v1 records own a complete raw slot. Preserve their original
-            // hashing even for an unused oddity; v2 records are schema-validated.
-            uint64_t hash=G.shader_index_version==1?control_hash_bytes(record.control,record.stage,0x880):control_hash(record.control,record.stage);
-            if(record.code_size)hash=shader_code_hash(hash,record.code,record.code_size);
-            size_t slot=hash&(capacity-1);
-            while(G.shader_entries[slot].entry){const uint8_t *old=G.shader_entries[slot].entry;
-                if(G.shader_entries[slot].hash==hash){size_t old_cursor=(size_t)(old-G.shader_index);nvn_shader_index_record previous;
-                    if(!nvn_shader_index_read(G.shader_index,G.index_bytes,G.shader_index_version,&old_cursor,&previous))die("shader index previous record",i);
-                    if(nvn_shader_index_equal(&record,&previous))break;}
-                slot=(slot+1)&(capacity-1);}
-            /* Preserve the first matching verified entry, including duplicates. */
-            if(!G.shader_entries[slot].entry)G.shader_entries[slot]=(ShaderEntry){entry,hash};
-        }
-        if(cursor!=G.index_bytes)die("shader index trailing data",cursor);
-        fprintf(stderr,"[nvn-vulkan] SHADER_CONTROL_INDEX version=%u entries=%u slots=%zu bytes=%zu full_code_verified=%d\n",G.shader_index_version,count,capacity,capacity*sizeof(*G.shader_entries),G.shader_index_version==2);
+        G.shader_entry_capacity=capacity;
+#ifdef DM_LINUX_HOST
+        G.shader_lookup_hints=shader_index_load_hints(count);
+#endif
+        if(!G.shader_lookup_hints)shader_index_build(count);
     }
     uint32_t code_size=0;const uint8_t *code=NULL;
     uint64_t hash=control_hash(control,stage);
@@ -2846,15 +3172,43 @@ static const uint8_t *shader_entry(const void *control,uint32_t stage,uint64_t a
         if(!pool || !code_size || code_size>16*1024*1024)die("shader identity GPU code range",address);
         code=pool->guest+offset;hash=shader_code_hash(hash,code,code_size);
     }
-    size_t slot=hash&(G.shader_entry_capacity-1);
-    while(G.shader_entries[slot].entry){ShaderEntry *candidate=&G.shader_entries[slot];uint32_t st;memcpy(&st,candidate->entry+16,4);
-        const uint8_t *ctrl=indexed_control(candidate->entry);
-        if(candidate->hash==hash&&st==stage&&soul_control_equal(ctrl,control)) {
-            uint32_t stored=0;if(G.shader_index_version==2)memcpy(&stored,candidate->entry+20,4);
-            if(G.shader_index_version==1 || (stored==code_size && !memcmp(ctrl+0x880,code,code_size)))return candidate->entry;
+    for(;;){
+        size_t slot=hash&(G.shader_entry_capacity-1);
+        while(G.shader_entries[slot].entry){
+            ShaderEntry *candidate=&G.shader_entries[slot];
+            if(candidate->hash==hash){
+                if(G.shader_lookup_hints){
+                    size_t cursor=(size_t)(candidate->entry-G.shader_index);
+                    nvn_shader_index_record record;
+                    if(!nvn_shader_index_read(G.shader_index,G.index_bytes,2,&cursor,&record))break;
+                    if(record.stage==stage && record.code_size==code_size &&
+                       soul_control_equal(record.control,control) && !memcmp(record.code,code,code_size)){
+                        size_t k=0;
+                        for(;k<16;k++){
+                            unsigned byte=candidate->entry[k];
+                            if((byte<'0'||byte>'9')&&(byte<'a'||byte>'f'))break;
+                        }
+                        if(k==16)return candidate->entry;
+                        break;
+                    }
+                }else{
+                    uint32_t st;memcpy(&st,candidate->entry+16,4);
+                    const uint8_t *ctrl=indexed_control(candidate->entry);
+                    if(st==stage&&soul_control_equal(ctrl,control)){
+                        uint32_t stored=0;
+                        if(G.shader_index_version==2)memcpy(&stored,candidate->entry+20,4);
+                        if(G.shader_index_version==1 || (stored==code_size && !memcmp(ctrl+0x880,code,code_size)))return candidate->entry;
+                    }
+                }
+            }
+            slot=(slot+1)&(G.shader_entry_capacity-1);
         }
-        slot=(slot+1)&(G.shader_entry_capacity-1);}
-    return NULL;
+        if(!G.shader_lookup_hints)return NULL;
+        // A mismatched or stale hint must not suppress a valid program.
+        G.shader_lookup_hints=0;
+        fprintf(stderr,"[nvn-vulkan] SHADER_LOOKUP_HINTS fallback=full_index\n");
+        shader_index_build(count);
+    }
 }
 /* ProgramSetShaders consumes caller-owned control data synchronously. Unity
  * releases/reuses that temporary buffer before its first draw. Canonicalize
@@ -3314,7 +3668,7 @@ static void collect_image_uses(VShader *s) {
         uint64_t serial=G.tslot[tid].texture.serial;unsigned j=0;while(j<S.nimage_uses&&S.image_uses[j].serial!=serial)j++;
         if(j==S.nimage_uses){if(j==2*LIMIT_BINDINGS)die("image-use capacity",j);S.image_uses[S.nimage_uses++]=(ImageUse){serial,0};}
         S.image_uses[j].roles|=b->kind==6?2u:1u;
-        if(b->kind==6)texture_require_storage(slot_texture(&G.tslot[tid],1));
+        if(b->kind==6)texture_require_storage(slot_texture_use(&G.tslot[tid],1,0));
     }
 }
 static int storage_image_use(uint64_t serial) {
@@ -3363,7 +3717,7 @@ static void prepare_sampling_copies(VShader *s) {
         if(!handle&&(!G.texture_slots||!G.tslot[0].live))continue;
         if(tid>=G.texture_slots||!G.tslot[tid].live)die("sample copy descriptor",tid);
         TSlot *slot=&G.tslot[tid];
-        VTexture *t=slot_texture(slot,1);if(!sampling_copy_required(t,slot,s->h.stage))continue;
+        VTexture *t=shader_slot_texture(s,i,slot);if(!sampling_copy_required(t,slot,s->h.stage))continue;
         view_t *sv=&slot->view;unsigned slevel=slot->has_view&&sv->set_levels?sv->base_level:0,slevels=slot->has_view&&sv->set_levels?(uint32_t)sv->nlevels:t->source.d.levels;
         unsigned slayer=slot->has_view&&sv->set_layers?sv->min_layer:0,slayers=slot->has_view&&sv->set_layers?(uint32_t)sv->nlayers:t->source.L.layers;
         uint32_t smask=(slevels>=32?~0u:((1u<<slevels)-1u))<<slevel;
@@ -3481,7 +3835,7 @@ static void prepare_comparison_images(VShader *s) {
         uint64_t handle=G.state.tex[s->h.stage][s->b[i].slot];unsigned tid=handle&0xfffff;
         if(!handle&&(!G.texture_slots||!G.tslot[0].live))continue;
         if(tid>=G.texture_slots||!G.tslot[tid].live)die("comparison image descriptor",tid);
-        VTexture *t=slot_texture(&G.tslot[tid],1);
+        VTexture *t=slot_texture_use(&G.tslot[tid],1,0);
         if(aspect(t->format)==VK_IMAGE_ASPECT_COLOR_BIT)comparison_image(t);
     }
 }
@@ -3683,7 +4037,7 @@ static VkDescriptorSet binding_plan_try(VShader *s) {
         unsigned i=plan->images[n];const RBinding *b=&s->b[i];
         uint64_t handle=G.state.tex[s->h.stage][b->slot];unsigned tid=(unsigned)handle&0xfffff;
         if(tid>=(unsigned)G.texture_pool_n||tid>=G.texture_slots||!G.tslot[tid].live){G.profile_plan_misses++;return VK_NULL_HANDLE;}
-        TSlot *slot=&G.tslot[tid];VTexture *t=slot_texture(slot,1);const BindingImage *cached=&plan->resources[i].image;
+        TSlot *slot=&G.tslot[tid];VTexture *t=shader_slot_texture(s,i,slot);const BindingImage *cached=&plan->resources[i].image;
         if(t->source.d.target!=NVN_TEXTURE_TARGET_2D||
            (slot->has_view&&(slot->view.set_levels||slot->view.set_layers||slot->view.set_format||slot->view.set_target||slot->view.set_swizzle||slot->view.depth_mode))||
            cached->descriptor_id!=tid||cached->texture.incarnation!=t->incarnation||cached->texture.slot!=(uint32_t)(t-G.textures)||
@@ -3919,7 +4273,7 @@ static VkDescriptorSet bind_shader(VShader *s) {
            }
            if(tid>=(unsigned)G.texture_pool_n || tid>=G.texture_slots || !G.tslot[tid].live)die("unbound texture descriptor",tid);
            TSlot *slot=&G.tslot[tid];
-           VTexture *t=slot_texture(slot,1);
+           VTexture *t=shader_slot_texture(s,i,slot);
            if(b->kind==6&&!(t->usage&VK_IMAGE_USAGE_STORAGE_BIT)){
                fprintf(stderr,"[nvn-vulkan] STORAGE_USAGE_REQUIRED shader=%s binding=%u serial=%llu flags=%#x usage=%#x\n",
                    s->key,b->binding,(unsigned long long)t->serial,t->source.d.flags,t->usage);
@@ -4065,7 +4419,7 @@ static VkDescriptorSet bind_shader(VShader *s) {
     binding_plan_remember(s,set,plan_resources,plan_safe);return set;
 }
 #ifdef DM_LINUX_HOST
-static int code_lease_gpu_clear(uint64_t address,uint64_t bytes){
+static int pool_queued_writes_clear(uint64_t address,uint64_t bytes){
     /* Include the other slot even after retirement: stale writes only cause a
      * conservative miss. A pending GPU can bypass CPU page protections. */
     VkSubmission *contexts[NVN_VK_CONTEXT_COUNT]={&G.submission_slot,&G.submission_slot2,&G.submission_slot3};
@@ -4085,7 +4439,7 @@ static int shader_memo_live(ControlCache *c,const void *control,unsigned stage,V
     if(G.control_lease_enabled){
         uint64_t address=(uint64_t)(uintptr_t)control;NvnCodeLease *lease=&c->control_lease;
         uint64_t watch_tokens[2]={lease->pool_serial,c->control_watch_tail};
-        int gpu_clear=code_lease_gpu_clear(address,0x880);
+        int gpu_clear=pool_queued_writes_clear(address,0x880);
         /* A CPU watch has immutable bounds/arrays plus a unique live token.
          * Its hot proof avoids both pool lookup and linear dirty-range scans.
          * Pool takeover/mapping changes retire it BEFORE changing its pages. */
@@ -4126,7 +4480,7 @@ static int shader_memo_live(ControlCache *c,const void *control,unsigned stage,V
     if(!control_equal){c->code_lease.valid=c->control_lease.valid=0;return 0;}
     const uint8_t *code=pool->guest+offset;uint64_t address=(uint64_t)(uintptr_t)code;
     NvnCodeLease *lease=&c->code_lease;
-    int gpu_clear=code_lease_gpu_clear(address,bytes);
+    int gpu_clear=pool_queued_writes_clear(address,bytes);
     if(gpu_clear&&nvn_code_lease_key(lease,c->entry,address,bytes,pool->serial,S.epoch)&&!nvn_dirty_since(code,bytes,lease->stamp)){
         G.profile_code_lease_reused++;return 1;
     }
@@ -4998,6 +5352,53 @@ static void draw(const p_draw *a,const p_draw_idx *idx,int instances,int base_in
     if(S.depth_input){all_barrier();mtl_sub_commit();mtl_sub_begin();}
 }
 #include "nvn_vk_ui_ghost.inc"
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+extern int dm_linux_settled_classic_gameplay(void);
+static int skip_classic_terrain(const VShader *cs,const p_dispatch *groups) {
+    /* The light-grid shader also binds four images. Only the original terrain
+     * compositor writes these 128x128 tiles through four views of two atlases. */
+    if(strcmp(cs->key,"f27a87c3c8edceb4"))return 0;
+    G.terrain_producers++;
+    if(G.terrain_audit&&G.terrain_producers==1){
+        fprintf(stderr,"[nvn-vulkan] TERRAIN_94012_FIRST groups=%d,%d,%d",groups->x,groups->y,groups->z);
+        for(unsigned i=4;i<=7;i++){
+            unsigned id=G.state.img[5][i]&0xfffff;
+            if(id>=G.texture_slots||!G.tslot[id].live)continue;
+            const TSlot *slot=&G.tslot[id];
+            const tex_t *t=&slot->texture;
+            fprintf(stderr," slot%u=%dx%d/format%d/%lluB/serial%llu/mip%d",i,t->d.width,t->d.height,t->d.format,
+                (unsigned long long)t->L.size,(unsigned long long)t->serial,slot->has_view&&slot->view.set_levels?slot->view.base_level:0);
+        }
+        fputc('\n',stderr);
+    }
+    if(groups->x!=16||groups->y!=16||groups->z!=1)return 0;
+    uint64_t serials[4];
+    unsigned levels[4];
+    for(unsigned i=0;i<4;i++){
+        unsigned id=G.state.img[5][4+i]&0xfffff;
+        if(id>=G.texture_slots||!G.tslot[id].live)return 0;
+        const TSlot *slot=&G.tslot[id];
+        const tex_t *t=&slot->texture;
+        if(slot->has_view&&((slot->view.set_format&&slot->view.format!=t->d.format)||
+           (slot->view.set_layers&&slot->view.min_layer!=0)))return 0;
+        if(!t->serial||t->d.format!=NVN_FORMAT_RGBA8||t->d.width!=1792||
+           t->d.height!=1792||t->L.size!=0xf50000)return 0;
+        serials[i]=t->serial;
+        levels[i]=slot->has_view&&slot->view.set_levels?(unsigned)slot->view.base_level:0;
+    }
+    /* Two atlases, two mip views of each. The light grid and four
+     * independently allocated images do not have this binding layout. */
+    if(serials[0]!=serials[2]||serials[1]!=serials[3]||serials[0]==serials[1]||
+       levels[0]!=levels[1]||levels[2]!=levels[3]||levels[0]>1||levels[2]>1||
+       levels[0]==levels[2])return 0;
+    G.terrain_atlases++;
+    /* Diagnostic opt-in. The camp dirt path retains stale grass after an HD
+     * round trip unless the missed tile writes are regenerated before sampling. */
+    if(!G.terrain_skip||!dm_linux_settled_classic_gameplay())return 0;
+    G.terrain_skips++;
+    return 1;
+}
+#endif
 static void dispatch(const p_dispatch *p) {
     S.read_snapshots_allowed=0;S.uniform_shader_write_seen=1;uniform_flush_all();
     pass_end();if(p->x<0 || p->y<0 || p->z<0)die("dispatch dimensions",p->x);
@@ -5005,6 +5406,9 @@ static void dispatch(const p_dispatch *p) {
     for(unsigned axis=0;axis<3;axis++)if(groups[axis]>G.properties.limits.maxComputeWorkGroupCount[axis])die("dispatch device group limit",axis);
     if(memcmp(G.state.dispatch,groups,sizeof groups)){memcpy(G.state.dispatch,groups,sizeof groups);G.ssbo_revision[5]++;G.binding_revision[5]++;}
     VShader *s=program_stage(5);
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+    if((G.terrain_skip||G.terrain_audit)&&skip_classic_terrain(s,p))return;
+#endif
     gpu_window_prepare_shader(s);
     S.nimage_uses=0;collect_image_uses(s);prepare_comparison_images(s);
     VkDescriptorSet set=bind_shader(s);
@@ -5176,6 +5580,39 @@ static void clear_tex(const p_clear_tex *p) {
     const view_t *v=p->has_view?&p->view:NULL;
     unsigned level=v&&v->set_levels?v->base_level:0,layer=v&&v->set_layers?v->min_layer:0;
     int nvn=v&&v->set_format?v->format:p->tex->d.format;
+#ifdef DM_LINUX_HOST
+    int terrain=0;
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+    terrain=initial_color_clear.terrain&&terrain_atlas(p->tex);
+#endif
+    int uint8_bytes=clear_uint8_bytes(nvn);
+    int color_bytes=uint8_bytes?uint8_bytes:clear_unorm_bytes(nvn);
+    int large_color=initial_color_clear.large_color&&color_bytes&&
+        p->tex->d.target==NVN_TEXTURE_TARGET_2D&&p->tex->L.layers==1&&p->tex->d.levels==1&&p->tex->d.samples<=1&&
+        !(p->tex->d.flags&(NVN_TEXTURE_FLAGS_DISPLAY|NVN_TEXTURE_FLAGS_VIDEO_DECODE|NVN_TEXTURE_FLAGS_LINEAR|NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))&&
+        (uint64_t)p->tex->d.width*p->tex->d.height>=4194304u/(unsigned)color_bytes;
+    if((terrain||large_color)&&p->tex->serial&&p->tex->d.levels&&
+        !level&&!layer&&nvn==p->tex->d.format&&(!v||!v->set_target||v->target==p->tex->d.target)&&
+        p->is_uint&&p->mask==15&&!p->r.xoffset&&!p->r.yoffset&&!p->r.zoffset&&
+        p->r.width==(int)p->tex->d.width&&p->r.height==(int)p->tex->d.height&&p->r.depth==1&&
+        (format_properties(format(nvn)).optimalTilingFeatures&VK_FORMAT_FEATURE_TRANSFER_DST_BIT)){
+        /* Match the staging path's unsigned conversion for UNORM and UINT8.
+         * Keep the latest full level-0 clear until a real consumer needs an
+         * image. Other clears, copies and sampling reach texture_acquire.
+         * A live image can already be in flight and keeps its allocation. */
+        VkClearColorValue value;
+        for(unsigned i=0;i<4;i++){
+            if(uint8_bytes)value.uint32[i]=p->c.u[i]>255?255:p->c.u[i];
+            else value.float32[i]=p->c.u[i]!=0;
+        }
+        int found;texture_table_slot(p->tex->serial,&found);
+        if(!found&&!G.trace_frame){
+            InitialColorClear *slot=initial_clear_slot(p->tex->serial,1);
+            if(slot){slot->serial=p->tex->serial;slot->value=value;slot->writes++;initial_color_clear.deferred++;return;}
+        }
+        initial_clear_image(texture_get(p->tex,0),&value,1);return;
+    }
+#endif
     VTexture *t=texture_get(p->tex,0);
     fprintf(stderr,"[nvn-vulkan] CLEAR_TEX serial=%llu basefmt=%d viewfmt=%d region=%d,%d,%d,%d,%d,%d uint=%u\n",(unsigned long long)p->tex->serial,p->tex->d.format,nvn,p->r.xoffset,p->r.yoffset,p->r.zoffset,p->r.width,p->r.height,p->r.depth,p->is_uint);
     unsigned w=t->width>>level,h=t->height>>level;if(!w)w=1;if(!h)h=1;
@@ -5188,14 +5625,19 @@ static void clear_tex(const p_clear_tex *p) {
        (uint64_t)p->r.yoffset+p->r.height>h || (uint64_t)(volume?0:layer)+p->r.zoffset+p->r.depth>z)
         die("texture clear view/region/mask",nvn);
     if(!p->r.width || !p->r.height)return;
-    if(!p->is_uint && nvn==p->tex->d.format &&
-       (nvn==NVN_FORMAT_R11G11B10F || nvn==NVN_FORMAT_R16F || nvn==NVN_FORMAT_RG16F || nvn==NVN_FORMAT_RGBA16F) &&
+    int native_unorm=0;
+#ifdef DM_LINUX_HOST
+    native_unorm=native_unorm_clear&&p->is_uint&&clear_unorm_bytes(nvn);
+#endif
+    int native_float=!p->is_uint&&(nvn==NVN_FORMAT_R11G11B10F||nvn==NVN_FORMAT_R16F||nvn==NVN_FORMAT_RG16F||nvn==NVN_FORMAT_RGBA16F);
+    if((native_float||native_unorm) && nvn==p->tex->d.format &&
        !p->r.xoffset && !p->r.yoffset && (unsigned)p->r.width==w && (unsigned)p->r.height==h &&
        (!volume || (!p->r.zoffset && (unsigned)p->r.depth==z))) {
-        /* Vulkan performs the target float packing, including R11G11B10,
-         * for complete mip/layer clears. Partial clears retain the checked
-         * staging path below. */
-        VkClearColorValue value;memcpy(value.float32,p->c.f,sizeof value.float32);
+        /* The unsigned UNORM staging path clamps each channel to 0 or 1.
+         * A native clear preserves those values with no expanded pixel buffer. */
+        VkClearColorValue value;
+        if(native_unorm)for(unsigned i=0;i<4;i++)value.float32[i]=p->c.u[i]!=0;
+        else memcpy(value.float32,p->c.f,sizeof value.float32);
         VkImageSubresourceRange range={VK_IMAGE_ASPECT_COLOR_BIT,level,1,volume?0:layer+p->r.zoffset,volume?1:p->r.depth};
         all_barrier();texture_transition(t,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vkCmdClearColorImage(S.command,t->image,t->layout,&value,1,&range);t->cpu_owned=0;tex_dirty(t);return;
@@ -5701,7 +6143,7 @@ void mtl_sub_index(const uint64_t *handles,int n) {
         int ready=!renderer_warming&&!G.classic_index_valid&&!G.diagnostic_work&&!G.trace_frame&&
             (context==2||context==4||context==5||(context==3&&G.menu_cache.signature));
         nvn_menu_scene_context(&G.menu_cache,ready,context,G.menu_previous_context,
-            epoch,&G.menu_input_epoch);
+            epoch,&G.menu_input_epoch,G.menu_live_creation);
         G.menu_previous_context=context;
         if(ready&&G.attachment_index_valid&&G.counter_index_valid){
             if(G.menu_capacity<G.attachment_count){
@@ -6178,6 +6620,15 @@ uint64_t mtl_present(const tex_t *source,double period,const int crop[4]) {
     }
 #ifdef DM_LINUX_HOST
     if(pool_windows.classic_gpu)pool_windows.world_ready=G.classic_world_frame!=0;
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+    if(G.arm_raw_baselines && G.classic_world_frame) {
+        const unsigned budget=8u*1024u*1024u;
+        if(dm_d2r_raw_baselines_allowed(budget))G.raw_baseline_budget=budget;
+        if(G.texture_upload_profile)fprintf(stderr,"[nvn-vulkan] CLASSIC_BASELINE_BUDGET frame=%llu bytes=%zu\n",
+            (unsigned long long)G.present_count+1,G.raw_baseline_budget);
+        G.arm_raw_baselines=0;
+    }
+#endif
     dm_linux_native_hd_world_frame(G.classic_world_frame,G.present_count+1);
     G.classic_world_frame=0;
 #endif
@@ -6264,6 +6715,12 @@ uint64_t mtl_present(const tex_t *source,double period,const int crop[4]) {
             (unsigned long long)G.present_count+1,G.indexed_batch_available,G.indexed_batch_enabled,
             (unsigned long long)G.profile_indexed_input,(unsigned long long)G.profile_indexed_gpu,(unsigned long long)G.profile_indexed_merges);
         G.profile_indexed_input=G.profile_indexed_gpu=G.profile_indexed_merges=0;
+        if(G.quad_cpu_geometry){
+            fprintf(stderr,"[nvn-vulkan] QUAD_CPU_GEOMETRY_PROFILE frame=%llu quad_snapshots=%llu indexed_draws=%llu source_bytes=%llu\n",
+                (unsigned long long)G.present_count+1,(unsigned long long)G.profile_cpu_geometry_quads,
+                (unsigned long long)G.profile_cpu_geometry_indexed,(unsigned long long)G.profile_cpu_geometry_bytes);
+            G.profile_cpu_geometry_quads=G.profile_cpu_geometry_indexed=G.profile_cpu_geometry_bytes=0;
+        }
 #endif
         fprintf(stderr,"[nvn-vulkan] RENDER_CPU_PROFILE frame=%llu lookup_ms=%.3f pool_ms=%.3f bind_ms=%.3f renderpass_ms=%.3f present_ms=%.3f desc_alloc_ms=%.3f desc_update_ms=%.3f prep_ms=%.3f\n",(unsigned long long)G.present_count+1,G.profile_lookup_ns/1e6,G.profile_pool_ns/1e6,G.profile_bind_ns/1e6,G.profile_render_ns/1e6,G.profile_present_ns/1e6,G.profile_desc_alloc_ns/1e6,G.profile_desc_update_ns/1e6,G.profile_prep_ns/1e6);
         fprintf(stderr,"[nvn-vulkan] RENDER_WRITEBACK_PROFILE frame=%llu enabled=%u raw_ranges=%llu copied_ranges=%llu raw_bytes=%llu copied_bytes=%llu plan_thread_cpu_ms=%.3f\n",(unsigned long long)G.present_count+1,G.enable_writeback_coalesce,(unsigned long long)G.profile_writeback_raw_ranges,(unsigned long long)G.profile_writeback_copy_ranges,(unsigned long long)G.profile_writeback_raw_bytes,(unsigned long long)G.profile_writeback_bytes,G.profile_writeback_plan_cpu_ns/1e6);
@@ -6309,6 +6766,18 @@ uint64_t mtl_present(const tex_t *source,double period,const int crop[4]) {
             }
         }
         if(G.profile_frames>=60)fprintf(stderr,"[nvn-vulkan] RENDER_COMMAND_PROFILE frame=%llu records=%llu bytes=%llu lease_hits=%llu pool_resolves=%llu epoch_bound=1\n",(unsigned long long)G.present_count+1,(unsigned long long)G.profile_command_records,(unsigned long long)G.profile_command_bytes,(unsigned long long)G.profile_command_lease_hits,(unsigned long long)G.profile_command_resolves);
+#if defined(DM_LINUX_D2R) && defined(DM_LINUX_GAME_94012)
+        if(G.terrain_audit)fprintf(stderr,"[nvn-vulkan] TERRAIN_94012 frame=%llu enabled=%d producer=%llu atlas=%llu skipped=%llu\n",
+            (unsigned long long)G.present_count+1,G.terrain_skip,(unsigned long long)G.terrain_producers,
+            (unsigned long long)G.terrain_atlases,(unsigned long long)G.terrain_skips);
+#endif
+#ifdef DM_LINUX_HOST
+        if(initial_color_clear.terrain||initial_color_clear.large_color)
+            fprintf(stderr,"[nvn-vulkan] %s frame=%llu deferred=%llu materialized=%llu discarded=%llu\n",
+                initial_color_clear.large_color?"INITIAL_COLOR_CLEAR_PROFILE":"TERRAIN_CLEAR_PROFILE",
+                (unsigned long long)G.present_count+1,(unsigned long long)initial_color_clear.deferred,
+                (unsigned long long)initial_color_clear.materialized,(unsigned long long)initial_color_clear.discarded);
+#endif
         if(G.profile_frames>=60)command_state_profile("RENDER_COMMAND_STATE_PROFILE",G.present_count+1,G.profile_frames);
         dirty_query_profile("RENDER_DIRTY_QUERY_PROFILE",G.present_count+1,G.profile_frames,1);
         memset(G.profile_cmd_issued,0,sizeof G.profile_cmd_issued);memset(G.profile_cmd_skipped,0,sizeof G.profile_cmd_skipped);
@@ -6376,6 +6845,9 @@ uint64_t mtl_present(const tex_t *source,double period,const int crop[4]) {
         fprintf(stderr,"[nvn-vulkan] RENDER_RESOURCE_PROFILE frame=%llu driver_tables=%llu driver_table_reuses=%llu buffer_allocs=%llu buffer_bytes=%llu\n",(unsigned long long)G.present_count+1,(unsigned long long)G.profile_driver_tables,(unsigned long long)G.profile_driver_table_reuses,(unsigned long long)G.profile_buffer_allocs,(unsigned long long)G.profile_buffer_bytes);
         G.profile_driver_tables=G.profile_driver_table_reuses=G.profile_buffer_allocs=G.profile_buffer_bytes=0;
         fprintf(stderr,"[nvn-vulkan] RENDER_TEMP_PROFILE frame=%llu reuses=%llu cached=%u cached_bytes=%llu clear_ms=%.3f allocate_ms=%.3f aligned_bytes=%llu comparison_bytes=%llu driver_bytes=%llu other_bytes=%llu idle_frames=%llu reclaimed=%llu reclaimed_bytes=%llu\n",(unsigned long long)G.present_count+1,(unsigned long long)G.profile_temp_reuses,G.nretired,(unsigned long long)G.retired_bytes,G.profile_temp_clear_ns/1e6,G.profile_buffer_allocate_ns/1e6,(unsigned long long)G.profile_temp_bytes[TEMP_ALIGNED],(unsigned long long)G.profile_temp_bytes[TEMP_COMPARISON],(unsigned long long)G.profile_temp_bytes[TEMP_DRIVER],(unsigned long long)G.profile_temp_bytes[TEMP_OTHER],(unsigned long long)temp_cache.idle_frames,(unsigned long long)temp_cache.reclaimed,(unsigned long long)temp_cache.reclaimed_bytes);
+#ifdef DM_LINUX_HOST
+        if(memory_census)memory_census_present();
+#endif
         G.profile_temp_reuses=G.profile_temp_clear_ns=G.profile_buffer_allocate_ns=0;memset(G.profile_temp_bytes,0,sizeof G.profile_temp_bytes);
         fprintf(stderr,"[nvn-vulkan] RENDER_STORAGE_BIAS_PROFILE frame=%llu bindings=%llu avoided_snapshot_bytes=%llu\n",(unsigned long long)G.present_count+1,(unsigned long long)G.profile_storage_bias_bindings,(unsigned long long)G.profile_storage_bias_bytes);
         G.profile_storage_bias_bindings=G.profile_storage_bias_bytes=0;

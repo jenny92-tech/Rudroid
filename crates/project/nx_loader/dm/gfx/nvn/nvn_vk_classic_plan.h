@@ -440,7 +440,8 @@ static inline int nvn_classic_plan(const uint8_t *const *ops,size_t count,const 
             if(!c->tex||!reader.format_blocks)return NVN_CLASSIC_DEPENDENCY;
             int bw=0,bh=0,bpb=reader.format_blocks(reader.user,c->tex->d.format,&bw,&bh);
             size_t row,image,size;
-            if(c->flags||!nvn_copy_pitch(c->r.width,c->r.height,c->r.depth,bw,bh,bpb,
+            /* ENGINE_2D selects the copy engine; the upload reads the same pitched bytes. */
+            if((c->flags&~NVN_COPY_FLAGS_ENGINE_2D_BIT)||!nvn_copy_pitch(c->r.width,c->r.height,c->r.depth,bw,bh,bpb,
                 s.copy_stride,s.copy_image_stride,&row,&image,&size))return NVN_CLASSIC_BAD_RECORD;
             int result=nvn_classic_range_reads(&light_outputs,(NvnClassicRange){c->src,size});if(result!=NVN_CLASSIC_OK)return result;
         }

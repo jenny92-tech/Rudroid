@@ -147,6 +147,8 @@ def main():
                    help='experimental original GPU buffer pool capacity, 64..400 MiB; default 400')
     p.add_argument('--texture-pool-mib',type=int,
                    help='experimental original texture storage pool capacity, 64..710 MiB; default 710')
+    p.add_argument('--render-object-batch', type=int, choices=(64,),
+                   help='allocate render objects in chunks of 64 while retaining normal growth')
     p.add_argument('--cpu-pool-mib',type=int,
                    help='experimental original CPU pool capacity, 64..250 MiB; default 250')
     terrain=p.add_mutually_exclusive_group()
@@ -205,6 +207,7 @@ def main():
         capacities[name]=maximum if value is None else value
         if value is not None:
             native_capacity_args+=['--'+name+'-pool-mib',str(value)]
+    batch_args = [] if a.render_object_batch is None else ['--render-object-batch', str(a.render_object_batch)]
     native_terrain_args=[] if a.terrain_tile_side is None else ['--terrain-tile-side',str(a.terrain_tile_side)]
     if a.terrain_auto:native_terrain_args=['--terrain-auto']
     native_resource_args=['--classic-resource-gate'] if a.classic_resource_gate else ['--classic-frontend-resources'] if a.classic_frontend_resources else []
@@ -222,6 +225,7 @@ def main():
     if a.check:
         print(json.dumps(dict(ready=True, input_packages=len(packages),game_version_verified=bool(original),preset=bundle_descriptor['preset'],device_profile=device,resource_bundle=a.resources,menu_camera_fov_degrees=a.menu_camera_fov,classic_display_sharpness=a.classic_sharpness,
             pool_capacity_mib=capacities,pool_capacity_experiment=bool(native_capacity_args),
+            render_object_batch=a.render_object_batch,
             terrain_tile_side=terrain_tile_side,terrain_resolution_experiment=bool(native_terrain_args),
             classic_resource_gate=a.classic_resource_gate,
             classic_frontend_resources=a.classic_frontend_resources,
@@ -245,6 +249,7 @@ def main():
         tools={name: digest(path) for name, path in tools.items()}, maximum_world_edge=128,
         menu_camera_fov_degrees=a.menu_camera_fov,classic_display_sharpness=a.classic_sharpness,
         pool_capacity_mib=capacities,pool_capacity_experiment=bool(native_capacity_args),
+        render_object_batch=a.render_object_batch,
         terrain_tile_side=terrain_tile_side,terrain_resolution_experiment=bool(native_terrain_args),
         classic_resource_gate=a.classic_resource_gate,classic_frontend_resources=a.classic_frontend_resources,shader_nan_minmax=a.shader_nan_minmax)
     if a.reuse_base:
@@ -280,7 +285,7 @@ def main():
         base=pipeline.stage('01-base',reuse)
     else:base = run_stage('01-base', 'prepare_game.py', base_args)
     native = run_stage('02-classic-native', 'prepare_classic_native.py',
-        ['--game-build', a.game_build, '--modules', base/'02-modules', '--cc', tools['cc'],*native_capacity_args,*native_terrain_args,*native_resource_args])
+        ['--game-build', a.game_build, '--modules', base/'02-modules', '--cc', tools['cc'],*native_capacity_args,*batch_args,*native_terrain_args,*native_resource_args])
     translator_args=[]
     if a.reuse_base:
         # A cached baseline can contain an older third-party shader library even
@@ -328,6 +333,7 @@ def main():
     write_json(out/'complete.json', dict(complete=True, game_build=a.game_build, preset=bundle_descriptor['preset'],device_profile=device,resource_bundle=a.resources,
         menu_camera_fov_degrees=a.menu_camera_fov,classic_display_sharpness=a.classic_sharpness,
         pool_capacity_mib=capacities,pool_capacity_experiment=bool(native_capacity_args),
+        render_object_batch=a.render_object_batch,
         terrain_tile_side=terrain_tile_side,terrain_resolution_experiment=bool(native_terrain_args),
         classic_resource_gate=a.classic_resource_gate,
         classic_frontend_resources=a.classic_frontend_resources,

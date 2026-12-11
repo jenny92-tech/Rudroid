@@ -129,6 +129,11 @@ int main(void){
     setup();lighting();c[n-1].h.size=8;assert(plan()==NVN_CLASSIC_BAD_RECORD);
     setup();lighting();c[n-3].p.buffer.addr=UINT64_MAX-16;assert(plan()==NVN_CLASSIC_BAD_RECORD);
     setup();lighting();p=command(OP_COPY_B2T,sizeof(p_copy_b2t));p->p.b2t=(p_copy_b2t){.src=0xa00000,.tex=&images[5],.r={.width=4,.height=4,.depth=1}};assert(plan()==NVN_CLASSIC_OK&&!omit[n-1]);
+    compute_key=NVN_CLASSIC_TERRAIN_QUERY_KEY;
+    p->p.b2t.flags=NVN_COPY_FLAGS_ENGINE_2D_BIT|NVN_COPY_FLAGS_LINEAR_FILTER_BIT;
+    assert(plan()==NVN_CLASSIC_BAD_RECORD);
+    p->p.b2t.flags=NVN_COPY_FLAGS_ENGINE_2D_BIT;
+    assert(plan()==NVN_CLASSIC_OK&&omit[n-2]==4&&!omit[n-1]);
     p->p.b2t.src=0x800100;assert(plan()==NVN_CLASSIC_DEPENDENCY);
     p->p.b2t.src=0x7fff00;initial.copy_stride=128;assert(plan()==NVN_CLASSIC_DEPENDENCY);
     initial.copy_stride=-1;assert(plan()==NVN_CLASSIC_BAD_RECORD);

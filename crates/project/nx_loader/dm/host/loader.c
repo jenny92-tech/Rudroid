@@ -468,11 +468,12 @@ static uint8_t *slurp(const char *path, size_t *n) {
 // patch, and zero-filled bytes after EOF remain identical to the copy path.
 static void map_image(module_t *m, const char *dir) {
     char path[1024]; snprintf(path, sizeof path, "%s/%s.patched.bin", dir, m->name);
+    size_t file_prefix = 0;
 #ifdef DM_LINUX_HOST
     const char *backing=getenv("DM_LINUX_MODULE_FILE_BACKING");
     if(backing&&strcmp(backing,"0")&&strcmp(backing,"1"))die("module file backing requires 0 or 1");
     if(backing&&!strcmp(backing,"1")) {
-        m->base=dm_linux_module_file_map(path,&m->size);
+        m->base=dm_linux_module_file_map(path,&m->size,&file_prefix);
         if(m->base==MAP_FAILED)die("%s private module mapping errno=%d",m->name,errno);
         LOG("LINUX_MODULE_FILE_MAPPED module=%s bytes=%zu relocations=private input_unchanged=1",m->name,m->size);
     } else
@@ -486,7 +487,16 @@ static void map_image(module_t *m, const char *dir) {
     }
     install_key_page(m);
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
-    __builtin___clear_cache((char *)m->base, (char *)m->base + m->size);
+    /* Cache maintenance faults in each page it visits. The complete file
+     * pages are pristine apart from the key page, so let Linux make those
+     * pages executable at the usual file-mapping fault. Flush the key page
+     * and any copied tail explicitly, as well as the entire copy path. */
+    if (file_prefix) {
+        char *keys = (char *)m->base + m->key_page_off;
+        __builtin___clear_cache(keys, keys + m->key_page_size);
+    }
+    if (file_prefix < m->size)
+        __builtin___clear_cache((char *)m->base + file_prefix, (char *)m->base + m->size);
 #endif
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);

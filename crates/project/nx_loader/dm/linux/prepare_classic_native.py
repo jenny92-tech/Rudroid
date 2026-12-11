@@ -53,6 +53,46 @@ RENDER_OBJECT_POOL_GROWTH_WORDS = (
 )
 
 
+# Both builds use the same chunk-growth sequence. The object layout and
+# constructor differ, so validate the full initializer for the selected build.
+RENDER_OBJECT_CONFIG_94012 = (
+    0xB000FBF3, 0x91258273, 0xF900467F, 0x52800108,
+    0xB9001268, 0xF9437E88, 0x91006269, 0xA901A669,
+    0xD2836709, 0xF2C40009, 0x91026260, 0xA903FE7F,
+    0x2A1F03E1, 0x2A1F03E2, 0xA9002668, 0x9100A268,
+    0xA902A268, 0x52800028, 0x2912227F, 0xA904FE7F,
+    0xA905FE7F, 0xA906FE7F, 0xA907FE7F,
+)
+
+# These 94012 startup tasks fetch a shared shader handle into [sp] and
+# immediately release it. Keep the success epilogue and the shader bank so
+# regular shader lookups can still load either mesh stage when requested.
+PARTICLE_MESH_PREWARM_94012 = (
+    (0x24612c, '42200691e8030091e1031f2a69315194f30740f9b30200b4',
+     0x1d63188, b'popcorn_uber_mesh_v\0', 0x246188),
+    (0x246238, '42582591e8030091c100805226315194f30740f9b30200b4',
+     0x1d36956, b'popcorn_uber_mesh_p\0', 0x246294),
+)
+
+
+def prepare_particle_mesh_prewarm(image, game_build):
+    if game_build != '94012':
+        raise ValueError('particle mesh prewarm sites require build 94012')
+    for at, context, name_at, name, epilogue in PARTICLE_MESH_PREWARM_94012:
+        expected = bytes.fromhex(context)
+        if (image[at-12:at-12+len(expected)] != expected or
+                image[name_at:name_at+len(name)] != name or
+                image[epilogue:epilogue+20] != bytes.fromhex('fd7b42a920008052f44f41a9ffc30091c0035fd6')):
+            raise ValueError(f'unreviewed 94012 particle mesh prewarm at {at:#x}')
+    patches = []
+    for at, _, _, name, _ in PARTICLE_MESH_PREWARM_94012:
+        original, = struct.unpack_from('<I', image, at)
+        empty_handle = 0xa9007fff  # stp xzr, xzr, [sp]
+        struct.pack_into('<I', image, at, empty_handle)
+        patches.append(dict(shader=name[:-1].decode('ascii'), offset=at, original_word=original, output_word=empty_handle))
+    return dict(policy='classic-particle-mesh-prewarm-94012-v1', patches=patches)
+
+
 # 90447 Terrain 0/1 are generated HD terrain atlases, independent of the
 # classic world resolution. Keep all 18x18 cells; halve each cell's texel side
 # together with the atlas, compute dispatch extent, recreation check and query.
@@ -110,39 +150,46 @@ def prepare_terrain_resolution(image, tile_side=None, automatic=False):
                 physical_memory_saving_verified=False)
 
 
-def prepare_render_object_batch(image, units_per_chunk=None):
+def prepare_render_object_batch(image, units_per_chunk=None, game_build="90447"):
     """Opt-in smaller chunks; retain object size, allocation and growth behavior."""
     if units_per_chunk is None:
         return None
     if type(units_per_chunk) is not int or units_per_chunk != 64:
-        raise ValueError('only the reviewed 90447 render-object batch size 64 is supported')
-    checks = ((RENDER_OBJECT_POOL_CONFIG_OFFSET, RENDER_OBJECT_POOL_CONFIG_WORDS),
-              (RENDER_OBJECT_POOL_GROWTH_OFFSET, RENDER_OBJECT_POOL_GROWTH_WORDS))
+        raise ValueError('only the reviewed render-object batch size 64 is supported')
+    if game_build == '94012':
+        config, words = 0x1255950, RENDER_OBJECT_CONFIG_94012
+        growth, unit_bytes, controller = 0x1B6ED64, 6968, 0x31D2960
+    elif game_build == '90447':
+        config, words = RENDER_OBJECT_POOL_CONFIG_OFFSET, RENDER_OBJECT_POOL_CONFIG_WORDS
+        growth, unit_bytes, controller = RENDER_OBJECT_POOL_GROWTH_OFFSET, 6936, 0x3010CE0
+    else:
+        raise ValueError(f'unsupported render-object pool build {game_build}')
+    checks = ((config, words), (growth, RENDER_OBJECT_POOL_GROWTH_WORDS))
     for offset, words in checks:
         expected = struct.pack('<' + str(len(words)) + 'I', *words)
         if image[offset:offset + len(expected)] != expected:
-            raise ValueError('unreviewed or already changed 90447 render-object pool at 0x%x' % offset)
-    offset = RENDER_OBJECT_POOL_CONFIG_OFFSET + 9 * 4
+            raise ValueError(f'unreviewed or already changed {game_build} render-object pool at {offset:#x}')
+    offset = config + 9 * 4
     output_word = 0xF2C00009 | (units_per_chunk << 5)
     struct.pack_into('<I', image, offset, output_word)
     return dict(policy='classic-render-object-batch-v1', original_units_per_chunk=8192,
-                units_per_chunk=units_per_chunk, unit_bytes=6936,
+                units_per_chunk=units_per_chunk, unit_bytes=unit_bytes,
                 instruction_offset=offset, original_word=0xF2C40009, output_word=output_word,
-                controller_offset=0x3010CE0, hard_object_limit_added=False,
+                controller_offset=controller, hard_object_limit_added=False,
                 growth_code_changed=False, graphics_quality_changed=False,
                 runtime_rendering_verified=False, physical_memory_saving_verified=False)
 
 
 def prepare_cpu_pool_size(image, cpu_pool_mib=None, game_build="90447"):
-    """Opt-in capacity experiment; keep the original TLSF allocator and all game data."""
+    """Set the original allocator capacity while retaining the engine's cache lifecycle."""
     if cpu_pool_mib is None:
         return None
     if type(cpu_pool_mib) is not int or not 64 <= cpu_pool_mib <= 250:
-        raise ValueError('90447 CPU pool size must be integer MiB, 64..250')
+        raise ValueError(f'{game_build} CPU pool size must be integer MiB, 64..250')
     expected = struct.pack('<6I', *CPU_POOL_CONFIG_WORDS)
     start = 0x1348c8 if game_build == "94012" else CPU_POOL_CONFIG_OFFSET
     if image[start:start+len(expected)] != expected:
-        raise ValueError('unreviewed or already changed 90447 CPU pool configuration')
+        raise ValueError(f'unreviewed or already changed {game_build} CPU pool configuration')
     words = list(CPU_POOL_CONFIG_WORDS)
     words[1] = 0x52A0000A | ((cpu_pool_mib << 4) << 5)
     image[start:start+len(expected)] = struct.pack('<6I', *words)
@@ -183,13 +230,15 @@ def digest(path):
 
 def prepare(modules, out, compiler, buffer_pool_mib=None, texture_pool_mib=None, cpu_pool_mib=None,
             terrain_tile_side=None, terrain_auto=False, classic_resource_gate=False, render_object_batch=None,
-            frontend_resources=False, game_build="90447"):
+            frontend_resources=False, game_build="90447", defer_particle_mesh_prewarm=False):
     if game_build not in ('90447', '94012'):
         raise ValueError('unsupported native classic build')
-    if game_build == '94012' and (terrain_auto or terrain_tile_side is not None or render_object_batch is not None):
-        raise ValueError('94012 currently supports original terrain and render-object batches only')
+    if game_build == '94012' and (terrain_auto or terrain_tile_side is not None):
+        raise ValueError('94012 currently supports original terrain only')
     if classic_resource_gate and frontend_resources:
         raise ValueError('choose either flat-menu or retained-frontend resource policy')
+    if defer_particle_mesh_prewarm and (game_build != '94012' or not classic_resource_gate):
+        raise ValueError('particle mesh prewarm deferral requires the 94012 flat-menu resource policy')
     modules, out = modules.resolve(), out.resolve()
     if out.exists() or modules in out.parents or out in modules.parents:
         raise ValueError('choose a nonexistent, separate module output directory')
@@ -249,11 +298,13 @@ def prepare(modules, out, compiler, buffer_pool_mib=None, texture_pool_mib=None,
             if cpu_pool_mib is not None:
                 report['cpu_pool_policy'] = prepare_cpu_pool_size(image, cpu_pool_mib, game_build)
             if render_object_batch is not None:
-                report['render_object_pool_policy'] = prepare_render_object_batch(image, render_object_batch)
+                report['render_object_pool_policy'] = prepare_render_object_batch(image, render_object_batch, game_build)
             if terrain_tile_side is not None or terrain_auto:
                 report['terrain_quality_policy'] = prepare_terrain_resolution(image, terrain_tile_side, terrain_auto)
             if classic_resource_gate or frontend_resources:
                 report['resource_load_policy'] = prepare_resource_gate(image, frontend=frontend_resources, game_build=game_build)
+            if defer_particle_mesh_prewarm:
+                report['particle_mesh_prewarm'] = prepare_particle_mesh_prewarm(image, game_build)
             pending.write_bytes(image)
         pending.replace(out / 'main.patched.bin')
     report.update(complete=True, build_id=build, game_build=game_build, classic_graphics_policy=graphics_policy, compiler=compiler_version, tool_sha256=tool_hash,
@@ -280,8 +331,10 @@ def main():
     p.add_argument('--cc', default='cc', help='existing HOST compiler; not an ARM64 guest executable')
     p.add_argument('--buffer-pool-mib', type=int, help='optional original GPU-buffer capacity, 64..400 MiB; requires device testing')
     p.add_argument('--texture-pool-mib', type=int, help='optional original texture-storage capacity, 64..710 MiB; requires device testing')
-    p.add_argument('--cpu-pool-mib', type=int, help='experimental original 250 MiB CPU pool capacity, 64..250 MiB; only 128 MiB has short camp/inventory testing')
-    p.add_argument('--render-object-batch', type=int, choices=(64,), help='experimental 90447 render-object allocation batch: 64 slots with original growth; requires device testing')
+    p.add_argument('--cpu-pool-mib', type=int, help='optional original CPU pool capacity, 64..250 MiB; verify on the target route')
+    p.add_argument('--render-object-batch', type=int, choices=(64,), help='use 64 slots per render-object allocation chunk with original growth (90447/94012)')
+    p.add_argument('--defer-particle-mesh-prewarm', action='store_true',
+                   help='94012 flat-menu experiment: defer two mesh shader loads, preserving original shader banks and billboard prewarm')
     terrain = p.add_mutually_exclusive_group()
     terrain.add_argument('--terrain-tile-side', type=int, choices=(64,), help='experimental 90447 terrain atlases: fixed 1152-square / 64-pixel cells')
     terrain.add_argument('--terrain-auto', action='store_true', help='experimental terrain storage follows actual internal height through the original rebuild path; startup display must be 960x720')
@@ -293,7 +346,7 @@ def main():
     a = p.parse_args()
     result = prepare(a.modules, a.out, a.cc, a.buffer_pool_mib, a.texture_pool_mib, a.cpu_pool_mib,
                      a.terrain_tile_side, a.terrain_auto, a.classic_resource_gate, a.render_object_batch,
-                     a.classic_frontend_resources, a.game_build)
+                     a.classic_frontend_resources, a.game_build, a.defer_particle_mesh_prewarm)
     print(json.dumps(dict(complete=True, build_id=result['build_id'], sites=result['sites'],
                          runtime_rendering_verified=False, output=str(a.out))))
 

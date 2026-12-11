@@ -407,6 +407,29 @@ static int physical_host_commit_gaps(uint64_t base, uint64_t size) {
     }
     return 0;
 }
+
+#if defined(DM_LINUX_GFX) && defined(DM_LINUX_GAME_94012)
+int dm_linux_guest_discard_released_pages(uint64_t base,uint64_t size) {
+    size_t page=dm_host_page_size();
+    if(!page||!size||base%page||size%page)return 0;
+    pthread_mutex_lock(&g_map_lock);
+    pthread_rwlock_rdlock(&g_permission_lock);
+    int safe=dm_linux_guest_heap_contains(base,size);
+    for(int i=0;safe&&i<g_nmap;i++)
+        if(g_map[i].kind==DM_MAP_KIND_STACK&&dm_map_overlaps(base,size,g_map[i].src,g_map[i].size))safe=0;
+    for(unsigned i=0;safe&&i<g_npermission;i++)
+        if(dm_map_overlaps(base,size,g_permission[i].base,g_permission[i].size)&&
+           (g_permission[i].perm!=3||g_permission[i].attribute))safe=0;
+    if(safe&&private_anonymous_pages(base,size,1)){
+        changing_control_mapping((void *)(uintptr_t)base,size);
+        safe=madvise((void *)(uintptr_t)base,size,MADV_DONTNEED)==0;
+        changed_control_mapping();
+    }else safe=0;
+    pthread_rwlock_unlock(&g_permission_lock);
+    pthread_mutex_unlock(&g_map_lock);
+    return safe;
+}
+#endif
 #endif
 
 int svc_thread(int num, uint64_t *regs);   // hle_thread.c：线程与同步类 | hle_thread.c: thread and synchronization kind

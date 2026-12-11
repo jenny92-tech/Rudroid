@@ -69,7 +69,28 @@ static void native_case(unsigned bw,unsigned bh,unsigned w,unsigned h,unsigned d
     free(plan.regions);free(upload);free(old);free(next);free(gpu);free(want);
 }
 
+static void decode_channel_semantics(void) {
+    const uint8_t bc1[] = {0, 0, 255, 255, 255, 255, 255, 255};
+    uint8_t rgba[4 * 4 * 4];
+    CHECK(!nvn_bc_decode(0x41, bc1, sizeof(bc1), 4, 4, rgba, 16));
+    for (unsigned i = 0; i < 16; ++i)
+        CHECK(rgba[i * 4] == 0 && rgba[i * 4 + 1] == 0 &&
+              rgba[i * 4 + 2] == 0 && rgba[i * 4 + 3] == 255);
+    CHECK(!nvn_bc_decode(0x42, bc1, sizeof(bc1), 4, 4, rgba, 16));
+    for (unsigned i = 0; i < sizeof(rgba); ++i) CHECK(rgba[i] == 0);
+
+    /* Palette index zero selects a negative endpoint. -128 clamps to -127. */
+    const uint8_t rgtc[16] = {0x80, 0x40, [8] = 0xc0, [9] = 0x20};
+    uint8_t colors[4 * 4 * 2];
+    CHECK(!nvn_bc_decode(0x4a, rgtc, 8, 4, 4, colors, 4));
+    for (unsigned i = 0; i < 16; ++i) CHECK(colors[i] == 0x81);
+    CHECK(!nvn_bc_decode(0x4c, rgtc, sizeof(rgtc), 4, 4, colors, 8));
+    for (unsigned i = 0; i < 16; ++i)
+        CHECK(colors[2 * i] == 0x81 && colors[2 * i + 1] == 0xc0);
+}
+
 int main(void){
+    decode_channel_semantics();
     const unsigned sizes[][3]={{1,1,1},{3,2,3},{7,5,1},{17,13,6},{64,32,2},{256,256,1}};
     for(unsigned fmt=0x41;fmt<=0x50;fmt++)for(unsigned i=0;i<sizeof sizes/sizeof sizes[0];i++)for(unsigned p=0;p<4;p++)
         decoded_case(fmt,sizes[i][0],sizes[i][1],sizes[i][2],p);

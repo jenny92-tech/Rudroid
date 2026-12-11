@@ -23,6 +23,34 @@ def fixture():
 
 
 class Profile94012Tests(unittest.TestCase):
+    def test_mesh_prewarm_checks_both_sites_before_writing(self):
+        from prepare_classic_native import PARTICLE_MESH_PREWARM_94012, prepare_particle_mesh_prewarm
+
+        sites=PARTICLE_MESH_PREWARM_94012
+        image=bytearray(0x1d63200)
+        for offset, context, name_at, name, epilogue in sites:
+            raw=bytes.fromhex(context)
+            image[offset-12:offset-12+len(raw)]=raw
+            image[name_at:name_at+len(name)]=name
+            image[epilogue:epilogue+20]=bytes.fromhex('fd7b42a920008052f44f41a9ffc30091c0035fd6')
+        second=sites[1][2]
+        image[second]^=1
+        before=bytes(image)
+        with self.assertRaisesRegex(ValueError,'unreviewed'):
+            prepare_particle_mesh_prewarm(image,'94012')
+        self.assertEqual(image,before)
+        image[second]^=1
+        with self.assertRaisesRegex(ValueError,'require build 94012'):
+            prepare_particle_mesh_prewarm(image,'90447')
+        before=bytes(image)
+        report=prepare_particle_mesh_prewarm(image,'94012')
+        self.assertEqual(len(report['patches']),2)
+        for patch in report['patches']:
+            after,=struct.unpack_from('<I',image,patch['offset'])
+            self.assertEqual(after,0xa9007fff)
+            struct.pack_into('<I',image,patch['offset'],patch['original_word'])
+        self.assertEqual(image,before)
+
     def test_resource_gates_reject_wrong_build_and_changed_new_context(self):
         image=fixture();before=bytes(image)
         with self.assertRaises(ValueError):gate.prepare_resource_gate(image)
@@ -83,6 +111,7 @@ class Native94012Instructions(unittest.TestCase):
         import re
         import tempfile
         from prepare_classic_native import prepare, SUFFIXES, POOL_CONFIG_WORDS, CPU_POOL_CONFIG_WORDS
+        from prepare_classic_native import RENDER_OBJECT_CONFIG_94012, RENDER_OBJECT_POOL_GROWTH_WORDS
         from install_game import verify_classic_modules
         from test_native_hd_prepare import execute_stub
         here=Path(__file__).resolve().parents[1]
@@ -102,6 +131,8 @@ class Native94012Instructions(unittest.TestCase):
         struct.pack_into('<I',image,0xb15de8,0x54000228)
         struct.pack_into('<16I',image,0x8524a8,*POOL_CONFIG_WORDS)
         struct.pack_into('<6I',image,0x1348c8,*CPU_POOL_CONFIG_WORDS)
+        struct.pack_into('<23I', image, 0x1255950, *RENDER_OBJECT_CONFIG_94012)
+        struct.pack_into('<8I', image, 0x1b6ed64, *RENDER_OBJECT_POOL_GROWTH_WORDS)
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);modules=root/'source';modules.mkdir()
             for name in ('main','sdk','subsdk0'):
@@ -109,12 +140,15 @@ class Native94012Instructions(unittest.TestCase):
             (modules/'main.patched.bin').write_bytes(image)
             (modules/'main.fixups.tsv').write_text('# BUILD_ID db0507f36b84200ac05f75d76ed5026f\n# LINUX_TLS_OFFSET_IDX 8\n# KEY_PAGE_OFF 0x3214000\n# PATCH_OFF 0x3220000\n# TEXT_END 0x1b786a0\n# RO_OFF 0x1b79000\n# DATA_OFF 0x2056000\n')
             with self.assertRaises(ValueError):prepare(modules,root/'mixed','cc')
-            report=prepare(modules,root/'new','cc',256,320,250,game_build='94012')
+            report=prepare(modules,root/'new','cc',256,320,250,render_object_batch=64,game_build='94012')
             self.assertTrue(report['input_unchanged'])
             self.assertEqual(len(report['sites']),3)
             self.assertTrue(report['classic_graphics_policy']['game_era_unchanged'])
             verify_classic_modules(root/'new')
             output=(root/'new/main.patched.bin').read_bytes()
+            self.assertEqual(struct.unpack_from('<II', output, 0x1255970), (0xd2836709, 0xf2c00809))
+            self.assertEqual(output[0x1b6ed64:0x1b6ed84], image[0x1b6ed64:0x1b6ed84])
+            self.assertEqual(report['render_object_pool_policy']['unit_bytes'], 6968)
             self.assertEqual(output[0xb15de8:0xb15dec],bytes.fromhex('1f2003d5'))
             self.assertEqual(image[0xb15de8:0xb15dec],bytes.fromhex('28020054'))
             for mask in range(8):

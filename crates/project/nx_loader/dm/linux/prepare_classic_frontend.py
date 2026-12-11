@@ -16,7 +16,8 @@ Actual preview visibility, performance and entry/exit require device checks.
 --menu-camera-fov optionally enlarges the retained scene through the original
 camera projection; it does not upscale the finished image or change UI bounds.
 --light-creation omits 94012 creation scenery and its preload dependencies,
-retaining all eight class widgets and their authored lighting.
+retaining all eight class widgets and their authored lighting. The matching
+black-background homepage drops scenery preloads and lights the selected actor.
 """
 import argparse
 import copy
@@ -196,7 +197,7 @@ def restore_player_textures(astc_work, source, manifest, tvfs, out, compiler, re
     return payloads, report
 
 
-def character_scene(original, keep_background=False, keep_shadows=False):
+def character_scene(original, keep_background=False, keep_shadows=False, trim_background_preloads=False):
     """Retain optional static scenery; the selected player is loaded separately."""
     if original.get('type') != 'Preset' or not isinstance(original.get('entities'), list):
         raise ValueError('reviewed menu preset required')
@@ -235,10 +236,27 @@ def character_scene(original, keep_background=False, keep_shadows=False):
     if terrain != 1 or not removed:
         raise ValueError('one terrain root and authored menu decoration required')
     result['entities'] = kept
-    return result, dict(original_entities=len(original['entities']), retained_entities=len(kept),
-                        decoration_entities_removed=len(removed), terrain_root_preserved=True,
-                        static_background_preserved=keep_background,
-                        player_loaded_by_unchanged_layout=True)
+    report = dict(original_entities=len(original['entities']), retained_entities=len(kept),
+                  decoration_entities_removed=len(removed), terrain_root_preserved=True,
+                  static_background_preserved=keep_background,
+                  player_loaded_by_unchanged_layout=True)
+    if trim_background_preloads:
+        if keep_background:
+            raise ValueError('cannot trim preloads for retained menu scenery')
+        # The retained terrain is a camera/scene anchor. Its direct model
+        # references and the biome stay available. The player and equipment
+        # load through PlayerLoaderWidget with their own dependency lists.
+        terrain = result.get('terrain', {})
+        model_paths = {c['filename'].casefold() for e in [terrain, *kept]
+                       for c in e.get('components', []) if c['type'] == 'ModelDefinitionComponent'}
+        dependencies = result['dependencies']
+        dropped = 0
+        for kind in ('models', 'textures', 'particles', 'skeletons', 'animations'):
+            before = dependencies[kind]
+            dependencies[kind] = [item for item in before if item['path'].casefold() in model_paths]
+            dropped += len(before) - len(dependencies[kind])
+        report['background_preload_entries_removed'] = dropped
+    return result, report
 
 
 def light_creation_scene(original):
@@ -486,13 +504,14 @@ def prepare(base, prepared, out, no_rain=False, no_player_capture=False, keep_ch
                 raise ValueError('unreviewed original menu scenery: ' + name)
             original = strict_json(value)
             if name == SCENE:
-                changed, menu_changes['scene'] = character_scene(original,keep_background,keep_menu_shadows)
+                changed, menu_changes['scene'] = character_scene(
+                    original,keep_background,keep_menu_shadows,trim_background_preloads=light_creation)
             elif name == BIOME:
                 changed, changes = cut_biome(original, 0)
                 menu_changes['biome_density_fields'] = len(changes)
             else:
                 changed, changes = cut_visual(original, not keep_menu_shadows, True)
-                if keep_background and name=='data/hd/env/vis/ui_frontend_act1_vignette.json':
+                if (keep_background or light_creation) and name=='data/hd/env/vis/ui_frontend_act1_vignette.json':
                     changed,light_changes=light_menu_player(changed);changes.extend(light_changes)
                 for entity in changed['entities']:
                     for component in entity['components']:

@@ -50,6 +50,33 @@ def interface(raw):
     return set((sets[k], v) for k, v in bindings.items()), specs, caps
 
 
+def remove_trunc_before_integer_conversion(raw):
+    """Integer conversion already rounds towards zero at full precision."""
+    words = list(struct.unpack(f'<{len(raw)//4}I', raw))
+    imports, truncations, conversions = set(), {}, []
+    at = 5
+    while at < len(words):
+        count, op = words[at] >> 16, words[at] & 65535
+        if not count or at + count > len(words):
+            raise ValueError('truncated SPIR-V instruction')
+        operands = words[at+1:at+count]
+        # RelaxedPrecision may make the intermediate truncation observable.
+        if op == 71 and len(operands) >= 2 and operands[1] == 0:
+            return raw, 0
+        if op == 11 and len(operands) > 1:
+            name = struct.pack(f'<{len(operands)-1}I', *operands[1:]).rstrip(b'\0')
+            if name == b'GLSL.std.450':
+                imports.add(operands[0])
+        if op == 12 and len(operands) == 5 and operands[2] in imports and operands[3] == 3:
+            truncations[operands[1]] = operands[4]
+        if op in (109, 110) and count == 4 and operands[2] in truncations:
+            conversions.append(at+3)
+        at += count
+    for offset in conversions:
+        words[offset] = truncations[words[offset]]
+    return struct.pack(f'<{len(words)}I', *words), len(conversions)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepared', type=Path, required=True,
@@ -59,6 +86,8 @@ def main():
     parser.add_argument('--validator', type=Path, required=True)
     parser.add_argument('--mksquashfs', type=Path, required=True)
     parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--hot-shader', action='append', default=[], metavar='KEY',
+                        help='optimize only selected profiled shaders with extra control-flow cleanup')
     parser.add_argument('--bake-c1', action='store_true', help='fold proved static reads of the immutable C1 UBO')
     parser.add_argument('--bake-linux-support-v1', action='store_true',
                         help='Linux Vulkan only: fold the renderer-owned immutable support UBO; do not use on Android/iOS')
@@ -90,12 +119,17 @@ def main():
     records = {r['key']: r for r in report['records']}
     if keys.keys() != records.keys():
         parser.error('shader inventory mismatch')
+    hot = set(a.hot_shader)
+    if hot - keys.keys():
+        parser.error('unknown hot shader keys: ' + ', '.join(sorted(hot - keys.keys())))
     out.mkdir(parents=True, mode=0o700)
     shaders = out / 'shaders'
     shaders.mkdir()
-    if a.bake_c1 or a.color_half or a.bake_linux_support_v1: (out / 'work').mkdir()
+    if hot or a.bake_c1 or a.color_half or a.bake_linux_support_v1: (out / 'work').mkdir()
     (shaders / 'shader_index.bin').write_bytes(index)
     flags = ['--target-env=vulkan1.1', '-O', '--preserve-bindings', '--preserve-spec-constants']
+    if hot:
+        flags += ['--if-conversion', '--redundancy-elimination', '--eliminate-dead-code-aggressive']
 
     def one(key):
         record = records[key]
@@ -105,16 +139,23 @@ def main():
             raise ValueError('source payload provenance mismatch: ' + key)
         target = shaders / (key + '.spv')
         original = src.read_bytes()
+        if hot and key not in hot:
+            shutil.copyfile(src, target)
+            shutil.copyfile(metadata, shaders / metadata.name)
+            return dict(record, source_bytes=len(original), optimized_bytes=len(original),
+                        float16_capability=9 in interface(original)[2])
         fragment_half = a.fragment_half and struct.unpack_from('<I', metadata.read_bytes(), 8)[0] == 1
         color_half = a.color_half and struct.unpack_from('<I', metadata.read_bytes(), 8)[0] == 1
         folded = support_folded = 0
-        prepared, color_ops = original, 0
+        prepared, color_ops, truncated = original, 0, 0
         if a.bake_c1: prepared, folded = bake_c1(prepared, metadata.read_bytes())
         if a.bake_linux_support_v1:
             prepared, support_folded = bake_linux_support(prepared, metadata.read_bytes(),
                                                          include_vertex=a.support_stages == 'graphics')
+        if hot:
+            prepared, truncated = remove_trunc_before_integer_conversion(prepared)
         if color_half: prepared, color_ops = relax_color_arithmetic(prepared)
-        if a.bake_c1 or color_half or a.bake_linux_support_v1:
+        if hot or a.bake_c1 or color_half or a.bake_linux_support_v1:
             src = out / 'work' / (key + '.spv'); src.write_bytes(prepared)
         stage_flags = flags + (['--relax-float-ops', '--convert-relaxed-to-half', '-O'] if fragment_half else [])
         if color_half: stage_flags += ['--convert-relaxed-to-half', '-O']
@@ -141,6 +182,7 @@ def main():
                     spirv_sha256=hashlib.sha256(raw).hexdigest(),
                     source_bytes=len(original), optimized_bytes=len(raw), immutable_c1_loads_folded=folded,
                     immutable_support_loads_folded=support_folded,
+                    redundant_truncations_removed=truncated,
                     fragment_half=fragment_half, color_half=color_half, color_arithmetic_selected=color_ops,
                     float16_capability=9 in new[2])
 
@@ -163,22 +205,25 @@ def main():
     result = dict(complete=True, source_complete_sha256=digest(source / 'complete.json'),
         optimizer_sha256=digest(a.optimizer), validator_sha256=digest(a.validator),
         tool_source_sha256=tool_sources, mksquashfs_sha256=digest(a.mksquashfs),
-        optimization_flags=flags, image_bytes=image.stat().st_size, image_sha256=digest(image),
+        optimization_flags=flags, hot_shaders=sorted(hot),
+        image_bytes=image.stat().st_size, image_sha256=digest(image),
         shader_report=updated, source_spirv_bytes=sum(r['source_bytes'] for r in rows),
         optimized_spirv_bytes=updated['raw_spirv_bytes'],
         original_code_identity_unchanged=True, metadata_unchanged=True,
-        c1_baking=a.bake_c1, immutable_c1_loads_folded=sum(r['immutable_c1_loads_folded'] for r in rows),
+        c1_baking=a.bake_c1 or proof.get('c1_baking',False),
+        immutable_c1_loads_folded=sum(r.get('immutable_c1_loads_folded',0) for r in rows),
         support_contract=SUPPORT_CONTRACT if a.bake_linux_support_v1 else proof.get('support_contract'),
         support_stages=sorted(support_stages),
         nan_minmax_policy=proof.get('nan_minmax_policy'),
         nan_minmax_counts=proof.get('nan_minmax_counts'),
         nan_minmax_modules=proof.get('nan_minmax_modules',0),
         nan_minmax_source_already_optimized=proof.get('nan_minmax_source_already_optimized',False),
-        immutable_support_loads_folded=sum(r['immutable_support_loads_folded'] for r in rows),
-        experimental_fragment_half=a.fragment_half,
-        experimental_color_half=a.color_half,
-        color_arithmetic_selected=sum(r['color_arithmetic_selected'] for r in rows),
-        fragment_half_programs=sum(r['fragment_half'] for r in rows),
+        immutable_support_loads_folded=sum(r.get('immutable_support_loads_folded',0) for r in rows),
+        redundant_truncations_removed=sum(r.get('redundant_truncations_removed',0) for r in rows),
+        experimental_fragment_half=any(r.get('fragment_half',False) for r in rows),
+        experimental_color_half=any(r.get('color_half',False) for r in rows),
+        color_arithmetic_selected=sum(r.get('color_arithmetic_selected',0) for r in rows),
+        fragment_half_programs=sum(r.get('fragment_half',False) for r in rows),
         float16_programs=sum(r['float16_capability'] for r in rows),
         runtime_rendering_verified=False, target_fps_verified=False)
     (out / 'complete.json').write_text(json.dumps(result, indent=2) + '\n')

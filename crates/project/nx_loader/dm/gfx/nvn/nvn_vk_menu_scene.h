@@ -20,17 +20,17 @@ static inline int nvn_menu_scene_skips_world_plan(int context){
  * restarting the whole entrance warmup. Select/create transitions and
  * unready contexts still reset. Settled previews retain their last image for
  * a few frames after input, allowing the guest to consume it before one redraw.
- * Creation keeps all eight standing portraits fixed: selecting/viewing a class
- * updates the live UI without sampling one frame of its action animation.
+ * The flat preset keeps the creation lineup fixed. A retained 3D preview
+ * can request a redraw after the same input delay as character selection.
  * A pending redraw is never postponed by repeated input. */
 static inline void nvn_menu_scene_context(NvnMenuSceneCache *cache,int ready,
-        int context,int previous,uint64_t epoch,uint64_t *previous_epoch){
+        int context,int previous,uint64_t epoch,uint64_t *previous_epoch,int live_creation){
     unsigned origin=context==3?(previous==3?cache->settings_origin:(unsigned)previous):0;
     int same_main=context==2&&previous==3&&cache->settings_origin==2&&
         cache->stable>NVN_MENU_SETTLE_FRAMES;
     if(!ready||(context!=previous&&context!=3&&!same_main))memset(cache,0,sizeof *cache);
-    else if(epoch!=*previous_epoch&&context!=5){
-        if(context==4&&cache->signature&&cache->stable>=NVN_MENU_SETTLE_FRAMES){
+    else if(epoch!=*previous_epoch&&(context!=5||live_creation)){
+        if((context==4||context==5)&&cache->signature&&cache->stable>=NVN_MENU_SETTLE_FRAMES){
             if(!cache->refresh){
                 cache->refresh=NVN_MENU_INPUT_DELAY_FRAMES;
                 cache->stable=NVN_MENU_SETTLE_FRAMES+1;cache->frame=UINT64_MAX;

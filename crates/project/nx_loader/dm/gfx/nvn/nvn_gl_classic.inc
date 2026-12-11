@@ -94,7 +94,7 @@ void mtl_sub_index(const uint64_t *handles,int n){
     if(L.menu_enabled){
         int ready=L.plan_valid&&!L.classic_valid&&!L.diag_main&&L.diag_present!=L.presents+1&&
             (context==2||context==4||context==5||(context==3&&L.menu_cache.signature));
-        nvn_menu_scene_context(&L.menu_cache,ready,context,L.menu_previous,atomic_load(&L.menu_input_epoch),&L.menu_epoch);L.menu_previous=context;
+        nvn_menu_scene_context(&L.menu_cache,ready,context,L.menu_previous,atomic_load(&L.menu_input_epoch),&L.menu_epoch,0);L.menu_previous=context;
         if(ready){uint8_t *omit=realloc(L.menu_omit,L.plan_count?L.plan_count:1);if(omit){
             L.menu_omit=omit;NvnClassicState initial={.rt=L.state.rt,.copy_stride=L.state.copy_stride,.copy_image_stride=L.state.copy_image_stride};
             memcpy(initial.program,L.state.program,sizeof initial.program);memcpy(initial.texture,L.state.tex,sizeof initial.texture);memcpy(initial.image,L.state.img,sizeof initial.image);

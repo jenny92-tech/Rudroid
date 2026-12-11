@@ -32,7 +32,7 @@ static void verify_granule(uint64_t unit) {
 }
 
 int main(void) {
-    const uint64_t granules[]={64ULL*1024,256ULL*1024,1024ULL*1024,4ULL*1024*1024};
+    const uint64_t granules[]={64ULL*1024,256ULL*1024,512ULL*1024,1024ULL*1024,4ULL*1024*1024};
     for(size_t i=0;i<sizeof granules/sizeof granules[0];i++)verify_granule(granules[i]);
-    puts("pool window boundary and overflow checks passed for 64/256/1024/4096 KiB");return 0;
+    puts("pool window boundary and overflow checks passed for 64/256/512/1024/4096 KiB");return 0;
 }

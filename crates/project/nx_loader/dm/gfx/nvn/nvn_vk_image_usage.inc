@@ -45,6 +45,24 @@ static VkImageUsageFlags texture_compact_usage(const VTexture *t,VkImageUsageFla
 #endif
     return usage;
 }
+static VkImageUsageFlags texture_initial_usage(const VTexture *t,int require_storage) {
+    if(texture_is_native_bc(t))return texture_sampled_usage;
+    VkFormatFeatureFlags features=format_properties(t->format).optimalTilingFeatures;
+    VkImageUsageFlags usage=texture_sampled_usage;
+    if(aspect(t->format)&VK_IMAGE_ASPECT_DEPTH_BIT) {
+        usage|=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        if(G.depth_order)usage|=VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    } else if(features&VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) {
+        usage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    }
+    int attachment=usage&(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+    if((features&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)&&
+       (require_storage||!(G.image_usage_by_flags||(G.diag_img_usage>=1&&attachment))||
+        (t->source.d.flags&NVN_TEXTURE_FLAGS_IMAGE)))usage|=VK_IMAGE_USAGE_STORAGE_BIT;
+    if(G.feedback_layout&&attachment&&G.diag_img_usage<2)usage|=VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+    return texture_compact_usage(t,usage);
+}
+
 static void texture_image_allocate(VTexture *t,VkImageUsageFlags usage,
     VkImage *image,VkDeviceMemory *memory,VkImageView *view,uint64_t *allocation_size) {
     const tex_t *source=&t->source;
@@ -77,6 +95,29 @@ static void texture_image_allocate(VTexture *t,VkImageUsageFlags usage,
     if(one&&G.one_d_as_two)fprintf(stderr,"[nvn-vulkan] IMAGE_1D_AS_2D serial=%llu extent=%u,%u layers=%u levels=%u shader_contract=Sample1DAs2D\n",
         (unsigned long long)t->serial,t->width,t->height,source->L.layers,source->d.levels);
 }
+/* Already-recorded descriptors and framebuffers retain the old backing
+ * until the last owning submission retires with the texture. */
+static void texture_adopt_backing(VTexture *t,const VTexture *replacement) {
+    if(t->before_storage)die("repeated image backing promotion",t->serial);
+    t->before_storage_allocation_size=t->allocation_size;
+    t->before_storage=t->image;
+    t->before_storage_memory=t->memory;
+    t->before_storage_view=t->view;
+    t->image=replacement->image;
+    t->memory=replacement->memory;
+    t->view=replacement->view;
+    t->format=replacement->format;
+    t->bpp=replacement->bpp;
+    t->usage=replacement->usage;
+    t->allocation_size=replacement->allocation_size;
+    t->allocation_key=replacement->allocation_key;
+    t->layout=replacement->layout;
+    t->mixed=replacement->mixed;
+    memcpy(t->lvl,replacement->lvl,sizeof t->lvl);
+    t->incarnation=++G.texture_incarnation;
+    G.registry_revision++;
+    G.image_retired_live++;
+}
 static void texture_require_storage(VTexture *t) {
     if(t->usage&VK_IMAGE_USAGE_STORAGE_BIT)return;
     VkFormatProperties properties=format_properties(t->format);
@@ -95,15 +136,8 @@ static void texture_require_storage(VTexture *t) {
         vkCmdCopyImage(S.command,t->image,t->layout,upgraded.image,upgraded.layout,1,&copy);
     }
     texture_transition(&upgraded,VK_IMAGE_LAYOUT_GENERAL);
-    /* Old views may occur in already-recorded descriptors and framebuffers.
-     * Keep their allocation with this texture. Finalize transfers both versions
-     * into the same real-fence retirement and completed-slot invalidation.
-     * Promotion is one-way, so this is bounded to one old image per texture. */
-    t->before_storage_allocation_size=t->allocation_size;t->allocation_size=upgraded.allocation_size;
-    t->before_storage=t->image;t->before_storage_memory=t->memory;t->before_storage_view=t->view;
-    t->image=upgraded.image;t->memory=upgraded.memory;t->view=upgraded.view;t->usage=upgraded.usage;t->allocation_key=upgraded.allocation_key;
-    t->layout=upgraded.layout;t->mixed=upgraded.mixed;memcpy(t->lvl,upgraded.lvl,sizeof t->lvl);
-    t->incarnation=++G.texture_incarnation;G.registry_revision++;G.image_promotions++;G.image_retired_live++;
+    texture_adopt_backing(t,&upgraded);
+    G.image_promotions++;
     fprintf(stderr,"[nvn-vulkan] IMAGE_STORAGE_PROMOTION serial=%llu flags=%#x usage=%#x extent=%u,%u,%u levels=%u layers=%u retained_old_images=%llu\n",
         (unsigned long long)t->serial,t->source.d.flags,t->usage,t->width,t->height,t->depth,t->source.d.levels,t->source.L.layers,
         (unsigned long long)G.image_retired_live);

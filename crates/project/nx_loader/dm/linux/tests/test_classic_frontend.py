@@ -251,6 +251,22 @@ class ClassicFrontendTests(unittest.TestCase):
         self.assertEqual(result['terrain'],scene['terrain']);self.assertEqual(result['dependencies'],scene['dependencies'])
         self.assertEqual(proof['decoration_entities_removed'],2)
 
+    def test_character_only_preloads_keep_terrain_model_and_biome(self):
+        terrain = dict(components=[dict(type='TerrainDefinitionComponent'),
+                                   dict(type='ModelDefinitionComponent',filename='Terrain.model',visibleLayers=1)])
+        tree = dict(components=[dict(type='ModelDefinitionComponent',filename='tree.model')])
+        dependencies = dict(models=[dict(path='terrain.model'),dict(path='tree.model')],
+                            textures=[dict(path='tree.texture')],particles=[dict(path='fog.particles')],
+                            skeletons=[],animations=[],json=[dict(path='biome.json')])
+        scene = dict(type='Preset',entities=[terrain,tree],dependencies=dependencies)
+        result, report = character_scene(scene,trim_background_preloads=True)
+        self.assertEqual(result['dependencies']['models'],[dict(path='terrain.model')])
+        self.assertEqual(result['dependencies']['json'],dependencies['json'])
+        self.assertEqual(result['dependencies']['textures'],[])
+        self.assertEqual(result['dependencies']['particles'],[])
+        self.assertEqual(report['background_preload_entries_removed'],3)
+        self.assertEqual(scene['dependencies']['models'],[dict(path='terrain.model'),dict(path='tree.model')])
+
     def test_installer_binds_frontend_to_source_pack_and_rejects_payload_tamper(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);pack=root/'pack';delta=root/'delta'
