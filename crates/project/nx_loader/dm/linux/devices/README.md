@@ -10,6 +10,6 @@ bash dm/linux/prepare-classic.sh --device rk3566-2gb   --input /自己的/input 
 
 准备结果在私人 `ready/` 内。安装使用显式 `--runtime-root`、`--profile-root`、`--controllers` 和 `--entry`，或由匹配 profile 选择默认值。原有角色与设置不覆盖，profile 放在支持所需文件语义的可写文件系统。
 
-可见脚本使用 `Je-暗黑破坏神II_NS（2G版）.sh`。内部目录和 profile 路径不随可见名字改动。不同版本的 guest 模块、资源和 runtime 必须成套验证。
+可见脚本使用 `Je-暗黑破坏神II_NS.sh`。内部目录和 profile 路径不随可见名字改动。不同版本的 guest 模块、资源和 runtime 必须成套验证。
 
 公开软件与私人游戏结果的生成关系见 [DISTRIBUTE](../DISTRIBUTE.zh-CN.md)。硬件验收至少覆盖显示、输入、音频、场景往返、保存退出和重新加载；源码/打包检查只证明各自的静态契约。

@@ -42,10 +42,11 @@ def install_paths(profile):
     device_id=profile['id']
     if load_device(device_id)!=profile:
         raise ValueError('device profile identity mismatch')
+    entry_name = 'Je-暗黑破坏神II_NS.sh' if device_id == 'rk3566-2gb' else 'Je-暗黑破坏神II_NS（4G版）.sh'
     return dict(runtime_root=Path('/userdata/d2r-linux')/device_id/'runtime',
         profile_root=Path('/userdata/d2r-linux')/device_id/'profile',
         controllers=Path('/mnt/sdcard/roms/ports/PortMaster/gamecontrollerdb.txt'),
-        entry=Path('/mnt/sdcard/roms/ports')/('Je-暗黑破坏神II_NS（'+('2G' if device_id=='rk3566-2gb' else '4G')+'版）.sh'),
+        entry=Path('/mnt/sdcard/roms/ports')/entry_name,
         game_root=Path('/mnt/sdcard/ports/d2r-linux')/device_id/'game')
 
 
