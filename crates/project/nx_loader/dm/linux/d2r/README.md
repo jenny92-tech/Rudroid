@@ -73,6 +73,16 @@ a 16 MiB boundary during class selection. On the verified 94012 route,
 32 MiB fixed tiles cover both cases while keeping buffer ownership stable
 through rendering. Uncovered crossings use the dense fallback.
 
+## 94012 classic 2D homepage
+
+The C196 layouts declare eight visible animated portraits at overlapping
+coordinates. `prepare_classic_home_layout.py` places the existing sprites in
+two rows on the 16:9 canvas, between the menu controls and character card.
+Its source hashes cover all four inherited layouts. Apply the replacement
+map from its output directory with `dm/tools/casc_overlay.py`, using the
+cumulative installed index as the input so existing resource patches retain
+their entries. Put the generated overlay ahead of that index at launch.
+
 ## 94012 classic tile file backing
 
 Set `DM_LINUX_DT1_FILE_BACKING` to an existing absolute directory on disk to

@@ -18,6 +18,7 @@ LINUX_FILES = (
     'spirv_model_lighting.py','spirv_c1_constants.py','spirv_support_constants.py','spirv_precision.py',
     'prepare_classic_frontend.py','prepare_classic_weather.py','prepare_remaster_quality.py',
     'prepare_classic_hd_assets.py','prepare_classic_hd_suppression.py','prepare_classic_thumbnails.py',
+    'prepare_classic_home_layout.py',
     'shader_inventory.py','shader_cache.py','prepare_shader_lookup.py','requirements-prepare.txt')
 EXTRA_FILES = (
     'dm/tools/patch_nso.py','dm/tools/astc_pack.py','dm/tools/casc_overlay.py','dm/tools/dmx.py',

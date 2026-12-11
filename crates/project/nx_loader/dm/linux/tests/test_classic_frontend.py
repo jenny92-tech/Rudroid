@@ -3,6 +3,7 @@
 # POS: Host-only frontend preparation tests; no game or device input required.
 import copy
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import subprocess
@@ -13,11 +14,38 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from prepare_classic_frontend import character_cameras, character_scene, light_creation_scene, fit_character_options, fit_character_stats, light_menu_player, disable_cameras, without_class_preloads, PRELOAD_LAYOUT_SOURCES, LAYOUT_SHA256, POLICY, CHARACTER_POLICY
+from prepare_classic_home_layout import DISPLAY_SCALE, FRAME_SIZES, space_portraits
 from install_game import verify_classic_frontend
 import casc_overlay as casc
 
 
 class ClassicFrontendTests(unittest.TestCase):
+    def test_classic_home_portraits_fit_between_controls_and_character_card(self):
+        children = [
+            dict(type='AnimatedImageWidget', fields=dict(
+                rect=dict(x=1280, y=1158, scale=1.5), filename=f'zclassic/classic{name}',
+                fps=18, loop=True))
+            for name in FRAME_SIZES
+        ]
+        children.append(dict(type='ButtonWidget', fields=dict(rect=dict(x=100, y=900))))
+        source = json.dumps(children).encode()
+        laid_out = json.loads(space_portraits(source))
+        self.assertEqual(children[-1], laid_out[-1])
+        bounds = []
+        for original, widget, (width, height) in zip(children, laid_out, FRAME_SIZES.values()):
+            rect = widget['fields']['rect']
+            x, y = rect['x'], rect['y']
+            right, bottom = x + width * DISPLAY_SCALE, y + height * DISPLAY_SCALE
+            self.assertTrue(840 <= x < right <= 2550)
+            self.assertTrue(280 <= y < bottom <= 1900)
+            bounds.append((x, y, right, bottom))
+            rect.update(x=1280, y=1158)
+            self.assertEqual(widget, original)
+        for (x, y, right, bottom), (other_x, other_y, other_right, other_bottom) in itertools.combinations(bounds, 2):
+            self.assertTrue(right <= other_x or other_right <= x or bottom <= other_y or other_bottom <= y)
+        with self.assertRaises(ValueError):
+            space_portraits(source.replace(b'zclassic/classicamazon', b'zclassic/classicpaladin'))
+
     def test_light_creation_keeps_authored_lighting_and_sound_without_environment_preloads(self):
         light = dict(id=1, components=[dict(type='TransformDefinitionComponent', position=[1050, 3, 120]),
             dict(type='SpotLightDefinitionComponent', power=65, color=[1,.5,.1], lightMask=1)])
