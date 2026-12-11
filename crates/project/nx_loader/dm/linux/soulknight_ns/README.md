@@ -107,6 +107,20 @@ GPU 字节/像素、文件映射与 A64 夹具在 `dm/linux/tests/` 和本目录
 
 标准启动器用源码指纹 `e5da4c71` 的 Release 完成预检、进教程及正常退出。首房 HUD 连续读到约 60 FPS 和 627 MiB RSS。配套 GLES 产物核对了启动到标题和退出。
 
+### RG VITA Pro 的进房加载长帧
+
+同一教程路线在进房时出现两段长帧。一次 719 ms 的区间里，Unity 主线程收到 229 个约 3 ms 的 CPU 样本，37 个落在 UnityFS LZ4 解码器。另一个 686 ms 的区间里，这个线程收到 221 个 CPU 样本，其中 69 个在解码器、7 个在其寄存器转换桩。两段分别还抽到 213 和 118 个 minor-fault 事件样本，SDK 小块分配是重要写入路径。第一段同时记录的两个 Vulkan pipeline 创建合计约 1.4 ms。采样使用同一单调时钟与呈现日志对齐。
+
+`DM_SOUL_LZ4_STACK_TABLE=1` 保留 Unity 原版解码器，将短匹配内部读取改为直接用 SP 寻址。原函数在建栈后把 SP 写入客体 x18，短匹配每次读取栈表都经过寄存器转换桩。该指令位置的 SP 与客体 x18 指向同一张表，补丁逐项核对主模块构建、原分支及其桩指令，只写该处一条指令。`DM_LINUX_FRAME_CALLBACK_PACING=1` 在共用的 Linux 呈现回调打印单调时钟，可用相同口径测 Vulkan 和 GLES。
+
+同一个候选 Release 在 100% 16:9、系统 Vulkan Wayland、保留 SDK 页回收的条件下对照。首房的两轮关闭/开启 RSS 分别为 598.8/599.1 MiB、635.8/635.8 MiB，匿名 RSS 约 348 MiB。第一段上传前长帧由 726/819 ms 缩到 696/722 ms。第二段的呈现回调间隔仍有波动。首房及移动交互均约 60 FPS。高量 CPU/SVC 采样会扰动帧时间，长帧对照关闭了内核采样。
+
+内存按实测地址和所有者排查。一轮约 600 MiB RSS 的首房快照里，客体 alias 映射占约 276 MiB，其他匿名页约 70 MiB，三个 guest 模块的文件页约 62 MiB。Mali 对该会话另有约 141 MiB 的账户读数。在 Unity 主线程上读取原版 Profiler 内部调用，首房的逻辑已分配量约 393 MiB，未使用的保留空间约 11 MiB。独立的 LZ4 包装计数从过渡前的第 1450 帧到首房第 1880 帧，额外记录 2,548 次解码，累计产生约 317 MiB 输出。
+
+原 `common`、`hall`、`level-objects` 是单块 UnityFS 包，解码数据分别约 76、26、37 MiB。整组和仅替换 `tutorial` 的 128 KiB LZ4 分块试验都通过内部文件逐字节比对，原版加载流程在实机抛出异常。把 SDK 归还阈值降到 64 KiB 后启动阶段超时。系统交换链由三张减为两张时，Mali 的稳态分配读数仍约 141 MiB。本机系统 Vulkan 报告 `textureCompressionBC=false`。
+
+教程首房用原版 `Resources.UnloadUnusedAssets` 做独立隔离档试验。Unity 已分配量降约 0.32 MiB，稳定窗匿名 RSS 从 347.7 到 347.3 MiB。卡 2 标准 Vulkan 会话选择 LZ4 栈表修复。源码指纹 `ce86bc13` 的 Release 完成安装预检、进教程和正常退出，首房 HUD 连续读到约 60 FPS 和 627 MiB RSS。
+
 2026-11-12—15 的历史固定构建有下列有限对照：
 
 | 设备与场景 | 呈现速率观察 | 条件与限制 |

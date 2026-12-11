@@ -28,6 +28,7 @@ extern int dm_linux_menu_scene_context(void);
 #include "display_size.h"
 #include "../android/audio_aaudio.h"
 #include <stdatomic.h>
+#include <time.h>
 #include <unistd.h>
 
 static int dm_linux_front_main(int, char **);
@@ -41,6 +42,7 @@ static int dm_linux_front_main(int, char **);
 static SDL_Window *window;
 static _Atomic int input_ready, finished;
 static _Atomic uint64_t presented;
+static int callback_pacing;
 uint64_t dm_front_present_count(void) {return atomic_load(&presented);}
 static int guest_result, guest_argc;
 static char **guest_argv;
@@ -53,6 +55,12 @@ double front_display_refresh(char *name, size_t capacity) {
 }
 void dm_android_front_presented(uint64_t frame) {
     uint64_t count=atomic_fetch_add(&presented, 1)+1;
+    if(callback_pacing){
+        struct timespec now;
+        if(!clock_gettime(CLOCK_MONOTONIC,&now))
+            fprintf(stderr,"LINUX_FRAME_CALLBACK frame=%llu mono_ns=%llu\n",
+                (unsigned long long)count,(unsigned long long)now.tv_sec*1000000000ull+now.tv_nsec);
+    }
     if (guest_argv[2] && (frame <= 3 || frame % 60 == 0)) {
         LOG("LINUX_PRESENT frame=%llu", (unsigned long long)frame);
         char temporary[4096];
@@ -108,6 +116,8 @@ static uint64_t button_bits(SDL_GameController *controller, const Uint8 *keys) {
     return bits;
 }
 static int dm_linux_front_main(int argc, char **argv) {
+    const char *pacing=getenv("DM_LINUX_FRAME_CALLBACK_PACING");
+    callback_pacing=pacing&&!strcmp(pacing,"1");
     dm_linux_memory_guard_init();
     if(argc==3&&!strcmp(argv[1],"--audio-probe")) {
         dm_android_audio_metrics stereo,surround;
