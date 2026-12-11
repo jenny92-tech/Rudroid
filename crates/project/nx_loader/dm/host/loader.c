@@ -460,6 +460,7 @@ static uint8_t *slurp(const char *path, size_t *n) {
 
 #ifdef DM_LINUX_HOST
 #include "../linux/module_mapping.h"
+#include "../linux/title_config.h"
 #endif
 
 // Seal original text and the patch trailer RX in 16 KiB sections; the middle
@@ -473,9 +474,14 @@ static void map_image(module_t *m, const char *dir) {
     const char *backing=getenv("DM_LINUX_MODULE_FILE_BACKING");
     if(backing&&strcmp(backing,"0")&&strcmp(backing,"1"))die("module file backing requires 0 or 1");
     if(backing&&!strcmp(backing,"1")) {
-        m->base=dm_linux_module_file_map(path,&m->size,&file_prefix);
+#ifdef DM_LINUX_MODULE_ANONYMOUS_DATA
+        size_t file_limit=m->data_off;
+#else
+        size_t file_limit=SIZE_MAX;
+#endif
+        m->base=dm_linux_module_file_map(path,file_limit,&m->size,&file_prefix);
         if(m->base==MAP_FAILED)die("%s private module mapping errno=%d",m->name,errno);
-        LOG("LINUX_MODULE_FILE_MAPPED module=%s bytes=%zu relocations=private input_unchanged=1",m->name,m->size);
+        LOG("LINUX_MODULE_FILE_MAPPED module=%s bytes=%zu file_bytes=%zu relocations=private input_unchanged=1",m->name,m->size,file_prefix);
     } else
 #endif
     {
