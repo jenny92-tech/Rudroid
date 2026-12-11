@@ -59,10 +59,17 @@ Packaging statically validates a complete ARM64 executable, its Release marker, 
 
 Synthetic Python tests use temporary fixtures. Hardware, original-game and driver acceptance are separate tasks. Do not start games or connect to devices for a source-only review.
 
-The build also mounts `crates/capability/linux/proc_memory/` from the same checkout.
-Make assembles its source-matched Rust-generated AArch64 binding with the existing
-GNU compiler. A clean NX build needs neither Cargo nor a prebuilt archive. The
-Release identity includes the Rust source, compilation recipe and assembler input.
+The build also mounts `crates/capability/linux/proc_memory/` and
+`crates/capability/linux/status_hud/` from the same checkout.
+Make assembles the source-matched Rust-generated memory reader and compiles the
+shared status HUD with the existing GNU compiler. The Release identity includes
+both. A clean NX build needs neither Cargo nor a prebuilt archive.
+
+Vulkan and GLES send the selected API, device name, presented-frame counter and
+clock to the same HUD. Set `DM_LINUX_STATUS_HUD=1` in the session environment to
+show FPS, backend, renderer and process RSS. Set
+`DM_LINUX_STATUS_HUD_POSITION=bottom-center` when the game's own interface uses
+the upper left. `DM_LINUX_STATUS_HUD_LOG=1` adds one sample per second to stderr.
 
 ## Title selection and acceptance
 

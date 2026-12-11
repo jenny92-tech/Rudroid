@@ -26,7 +26,11 @@ $(OUT)/soulknight-objects/$(notdir $(1)).o: $(1) soulknight_ns/Makefile | $(OUT)
 	$(CC) $(SOUL_FLAGS) -MMD -MP -MF "$$@.d" -MT "$$@" -c "$$<" -o "$$@"
 endef
 $(foreach s,$(SOUL_SOURCES),$(eval $(call SOUL_OBJECT,$(s))))
+# A full rebuild can follow a source move. Old dependency files still name the
+# previous source, so let the compiler regenerate them from the new list.
+ifneq ($(SOUL_REBUILD),1)
 -include $(addsuffix .d,$(SOUL_OBJECTS))
+endif
 
 $(OUT)/$(SOUL_BINARY): $(SOUL_OBJECTS) soulknight_ns/Makefile
 	$(CC) -Wl,--strip-all -o "$@" $(SOUL_OBJECTS) /usr/lib/aarch64-linux-gnu/libSDL2.so /usr/lib/aarch64-linux-gnu/libz.so $(SOUL_LIBS) -pthread -ldl -lm

@@ -58,11 +58,19 @@ class SourceRevisionTests(unittest.TestCase):
             shared.mkdir(parents=True)
             for name in ('window.c', 'window.h'):
                 (shared / name).write_text('fixture')
+            hud = shared.parent / 'status_hud'
+            hud.mkdir()
+            for name in ('status_hud.c', 'status_hud.h'):
+                (hud / name).write_text('fixture')
             for name in ('dm/linux/soulknight_ns','dm/host','dm/gfx','dm/android','dm/third_party/bcdec'):(root/name).mkdir(parents=True)
             (root/'dm/third_party/bcdec/bcdec.h').write_text('original third party')
             with patch.object(revision,'ROOT',root):
                 previous=revision.source_revision()
                 (shared / 'window.h').write_text('changed ABI')
+                current = revision.source_revision()
+                self.assertNotEqual(previous, current)
+                previous = current
+                (hud / 'status_hud.c').write_text('changed HUD implementation')
                 current = revision.source_revision()
                 self.assertNotEqual(previous, current)
                 previous = current

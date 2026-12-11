@@ -24,7 +24,7 @@
 #include "../../android/nvn_platform_clock.h"
 #include "../../linux/wait_trace.h"
 #ifdef DM_LINUX_HOST
-#include "../../linux/status_hud.h"
+#include "status_hud/status_hud.h"
 #include "../../linux/exit_menu.h"
 #endif
 #include "nvn_mtl.h"
@@ -925,7 +925,7 @@ static void backend_init(void) {
     if(private_driver && !strcmp(private_driver,"turnip") && driver_properties.driverID!=VK_DRIVER_ID_MESA_TURNIP)die("requested private driver was not loaded",driver_properties.driverID);
     fprintf(stderr,"[nvn-vulkan] driver id=%u name=%s info=%s\n",driver_properties.driverID,driver_properties.driverName,driver_properties.driverInfo);
 #ifdef DM_LINUX_HOST
-    dm_linux_status_hud_init("Vulkan");
+    dm_linux_status_hud_init("Vulkan",G.properties.deviceName);
 #endif
     G.depth_input_experiment=getenv("DM_DEPTH_INPUT_EXPERIMENT")!=NULL;
     G.depth_input_profile=driver_properties.driverID==VK_DRIVER_ID_ARM_PROPRIETARY&&
@@ -6407,20 +6407,22 @@ void dm_vk_set_layer_crop(int x,int y,int width,int height) {
 }
 #ifdef DM_LINUX_HOST
 static void linux_status_hud(VkImage image){
-    unsigned width,height;if(!dm_linux_status_hud_extent(G.swap_extent.width,G.swap_extent.height,&width,&height))return;
+    DmLinuxHudRect rect;if(!dm_linux_status_hud_rect(G.swap_extent.width,G.swap_extent.height,&rect))return;
+    unsigned width=rect.width,height=rect.height;
     /* This upload belongs to the serialized present slot. sub_begin_ctx has
      * waited for its previous fence before any CPU update or resize here. */
     VBuffer *pixels=&G.status_hud_pixels;uint64_t bytes=(uint64_t)width*height*4;
     if(pixels->size!=bytes){buffer_free(pixels);*pixels=buffer_create_kind(bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,0,DM_VK_MEMORY_PRESENT);}
     int bgra=G.swap_format==VK_FORMAT_B8G8R8A8_UNORM||G.swap_format==VK_FORMAT_B8G8R8A8_SRGB;
-    dm_linux_status_hud_pixels(pixels->map,width,height,bgra,dm_android_nvn_clock_ns());
+    dm_linux_status_hud_pixels(pixels->map,width,height,bgra,dm_android_nvn_clock_ns(),G.present_count);
     VkImageMemoryBarrier barrier={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
         .oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
         .image=image,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
     vkCmdPipelineBarrier(S.command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,0,NULL,1,&barrier);
-    VkBufferImageCopy copy={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},.imageExtent={width,height,1}};
+    VkBufferImageCopy copy={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1},
+        .imageOffset={(int32_t)rect.x,(int32_t)rect.y,0},.imageExtent={width,height,1}};
     vkCmdCopyBufferToImage(S.command,pixels->b,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
 }
 static void linux_exit_hint(VkImage image){

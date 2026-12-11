@@ -17,7 +17,8 @@ def shared_inputs(crates):
                 + b'  ' + p.relative_to(memory).as_posix().encode() for p in sources]
     if header != expected:
         raise ValueError('Stale nx_meminfo.S: regenerate with docker-rust.sh proc-memory-asm')
-    return [linux/'sdl_wayland/window.c', linux/'sdl_wayland/window.h', asm, *sources]
+    return [linux/'sdl_wayland/window.c', linux/'sdl_wayland/window.h',
+            linux/'status_hud/status_hud.c', linux/'status_hud/status_hud.h', asm, *sources]
 
 def source_revision():
     files=[]

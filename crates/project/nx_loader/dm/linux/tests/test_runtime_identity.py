@@ -20,6 +20,10 @@ class RuntimeIdentityTests(unittest.TestCase):
             shared.mkdir(parents=True)
             for name in ('window.c', 'window.h'):
                 (shared / name).write_text('fixture')
+            hud = shared.parent / 'status_hud'
+            hud.mkdir()
+            for name in ('status_hud.c', 'status_hud.h'):
+                (hud / name).write_text('fixture')
             header=root/'dm/third_party/bcdec/bcdec.h'
             header.parent.mkdir(parents=True);header.write_text('synthetic decoder one')
             with patch.object(build_revision,'ROOT',root):

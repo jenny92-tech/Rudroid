@@ -287,7 +287,8 @@ static void gl_capture(unsigned width,unsigned height){
 }
 static void gl_status_hud(unsigned output_width,unsigned output_height){
     static GLuint texture,fbo;static uint8_t *pixels;static unsigned width,height;
-    unsigned w,h;if(!dm_linux_status_hud_extent(output_width,output_height,&w,&h))return;
+    DmLinuxHudRect rect;if(!dm_linux_status_hud_rect(output_width,output_height,&rect))return;
+    unsigned w=rect.width,h=rect.height;
     glActiveTexture(GL_TEXTURE0+L.max_tex-1);glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
     glPixelStorei(GL_UNPACK_ALIGNMENT,1);glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_IMAGE_HEIGHT,0);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS,0);glPixelStorei(GL_UNPACK_SKIP_ROWS,0);glPixelStorei(GL_UNPACK_SKIP_IMAGES,0);
@@ -298,11 +299,12 @@ static void gl_status_hud(unsigned output_width,unsigned output_height){
         uint8_t *next=realloc(pixels,(size_t)w*h*4);if(!next)gl_stop("status HUD allocation",(uint64_t)w*h*4);
         pixels=next;width=w;height=h;glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
     }
-    if(dm_linux_status_hud_pixels(pixels,width,height,0,gl_now())||resized)
+    if(dm_linux_status_hud_pixels(pixels,width,height,0,gl_now(),L.presents)||resized)
         glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);glReadBuffer(GL_COLOR_ATTACHMENT0);
     if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)gl_stop("status HUD framebuffer",0);
-    glBlitFramebuffer(0,0,width,height,0,output_height,width,output_height-height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+    glBlitFramebuffer(0,0,width,height,rect.x,output_height-rect.y,
+        rect.x+width,output_height-rect.y-height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER,0);
 }
 uint64_t mtl_present(const tex_t *source,double period,const int crop[4]){

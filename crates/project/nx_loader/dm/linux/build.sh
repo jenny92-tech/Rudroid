@@ -38,6 +38,7 @@ docker run --rm --pull=never --name d2r-linux-build --platform linux/amd64 \
   --mount "type=bind,src=$root/dm/linux/out,dst=/out" \
   --mount "type=bind,src=$headers,dst=/vulkan-headers,readonly" \
   --mount "type=bind,src=$root/../../capability/linux/sdl_wayland,dst=/crates/capability/linux/sdl_wayland,readonly" \
+  --mount "type=bind,src=$root/../../capability/linux/status_hud,dst=/crates/capability/linux/status_hud,readonly" \
     --mount "type=bind,src=$root/../../capability/linux/proc_memory,dst=/crates/capability/linux/proc_memory,readonly" \
     --workdir /crates/project/nx_loader/dm/linux "$image" \
   make --always-make --jobs=2 OUT=/out "GAME_BUILD=$game_build" CPPFLAGS=-I/vulkan-headers \
