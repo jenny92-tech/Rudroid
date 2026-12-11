@@ -11,6 +11,9 @@
 #include "auto_classic_panel.h"
 #include "runtime_build.h"
 #include "tile_backing.h"
+#if defined(DM_LINUX_GFX) && defined(DM_LINUX_GAME_94012)
+#include "classic_home_preview.h"
+#endif
 __attribute__((used)) static const char linux_runtime_game_build[]="D2R-LINUX-GAME-BUILD=" DM_NATIVE_HD_GAME_BUILD;
 #ifdef DM_LINUX_GFX
 #ifdef DM_LINUX_GAME_94012
@@ -235,6 +238,7 @@ void dm_title_module_mapped(module_t *m) {
     dm_d2r_dt1_backing_install(m);
     void dm_d2r_casc_trim_install(module_t *);
     dm_d2r_casc_trim_install(m);
+    dm_d2r_classic_home_install(m);
 #endif
 }
 

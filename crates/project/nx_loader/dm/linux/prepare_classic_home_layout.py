@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # INPUT: Four extracted C196 94012 homepage layouts with 2D class portraits.
-# OUTPUT: Repositioned layouts and a replacement map for casc_overlay.py.
-# POS: The 16:9 classic homepage leaves space for its controls and character card.
-"""Space the existing 94012 classic homepage portraits."""
+# OUTPUT: Hidden class portraits for the runtime's original selection callback.
+# POS: 94012 classic homepage preview preparation for a 16:9 canvas.
+"""Prepare the single-character 94012 classic homepage preview."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -26,11 +26,16 @@ FRAME_SIZES = {
     'assassin': (86, 187),
     'warlock': (131, 233),
 }
-COLUMN_CENTERS = (1080, 1500, 1920, 2340)
-ROW_BASELINES = (1040, 1840)
+CENTER_X = 1700
+BASELINE_Y = 1720
+HIDDEN_X = -99999
 # The menu displays these low-end sprite frames at twice their source size
-# before applying the 1.5 authored widget scale. Space full frame bounds.
+# before applying the 1.5 authored widget scale. Align their feet in one slot.
 DISPLAY_SCALE = 3
+WIDGET = re.compile(
+    rb'("type"\s*:\s*"Widget"\s*,\s*"name"\s*:\s*)"Classic([A-Za-z]+)"'
+    rb'(\s*,\s*)("children"\s*:)'
+)
 PORTRAIT = re.compile(
     rb'("rect"\s*:\s*\{\s*"x"\s*:\s*)[0-9.]+'
     rb'(,\s*"y"\s*:\s*)[0-9.]+'
@@ -38,9 +43,8 @@ PORTRAIT = re.compile(
 )
 
 
-def space_portraits(raw):
-    """Preserve the original layout text outside the two coordinates."""
-    classes = tuple(FRAME_SIZES)
+def single_character_portraits(raw):
+    """Keep the portraits off screen until the game publishes its selection."""
     seen = set()
 
     def place(match):
@@ -48,15 +52,27 @@ def space_portraits(raw):
         if name not in FRAME_SIZES or name in seen:
             raise ValueError(f'unexpected classic homepage portrait: {name}')
         seen.add(name)
-        row, column = divmod(classes.index(name), len(COLUMN_CENTERS))
         width, height = FRAME_SIZES[name]
-        x = COLUMN_CENTERS[column] - width * DISPLAY_SCALE / 2
-        y = ROW_BASELINES[row] - height * DISPLAY_SCALE
+        x = CENTER_X - width * DISPLAY_SCALE / 2
+        y = BASELINE_Y - height * DISPLAY_SCALE
         return match[1] + f'{x:g}'.encode() + match[2] + str(y).encode() + match[3]
 
     result = PORTRAIT.sub(place, raw)
     if seen != FRAME_SIZES.keys():
         raise ValueError('expected all eight 94012 classic homepage portraits')
+    seen.clear()
+
+    def hide(match):
+        name = match[2].decode('ascii').lower()
+        if name not in FRAME_SIZES or name in seen:
+            raise ValueError(f'unexpected classic homepage widget: {name}')
+        seen.add(name)
+        rect = f'"fields": {{"rect": {{"x": {HIDDEN_X}, "y": 0}}}}, '.encode()
+        return match[1] + b'"ClassicHomePortrait' + match[2] + b'"' + match[3] + rect + match[4]
+
+    result = WIDGET.sub(hide, result)
+    if seen != FRAME_SIZES.keys():
+        raise ValueError('expected the eight 94012 classic homepage portrait wrappers')
     return result
 
 
@@ -71,7 +87,7 @@ def main():
         raw = (args.source / logical).read_bytes()
         if hashlib.sha256(raw).hexdigest() != expected:
             parser.error(f'expected the original C196 classic homepage layout: {logical}')
-        payloads[logical] = space_portraits(raw)
+        payloads[logical] = single_character_portraits(raw)
 
     args.output.mkdir()
     with (args.output / 'replacements.tsv').open('w', encoding='utf-8') as manifest:

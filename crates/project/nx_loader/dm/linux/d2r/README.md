@@ -76,12 +76,17 @@ through rendering. Uncovered crossings use the dense fallback.
 ## 94012 classic 2D homepage
 
 The C196 layouts declare eight visible animated portraits at overlapping
-coordinates. `prepare_classic_home_layout.py` places the existing sprites in
-two rows on the 16:9 canvas, between the menu controls and character card.
-Its source hashes cover all four inherited layouts. Apply the replacement
-map from its output directory with `dm/tools/casc_overlay.py`, using the
-cumulative installed index as the input so existing resource patches retain
-their entries. Put the generated overlay ahead of that index at launch.
+coordinates. `prepare_classic_home_layout.py` aligns the portraits in the
+same 16:9 slot and moves their wrappers off screen initially. With
+`DM_LINUX_CLASSIC_HOME_PREVIEW=1`, the original 94012 character-card update
+reveals the preview for the selected record's class. An empty selection keeps
+the slot empty. The hook resolves the current wrappers after each update to
+handle panel rebuilds. Creation keeps its own eight-class layout.
+
+The source hashes cover all four inherited homepage layouts. Apply the
+replacement map from its output directory with `dm/tools/casc_overlay.py`,
+using the cumulative installed index as input to retain its existing resource
+patches. Put the generated overlay ahead of that index at launch.
 
 ## 94012 classic tile file backing
 
