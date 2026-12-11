@@ -408,26 +408,46 @@ static int physical_host_commit_gaps(uint64_t base, uint64_t size) {
     return 0;
 }
 
+#if (defined(DM_LINUX_GFX) && defined(DM_LINUX_GAME_94012)) || defined(DM_LINUX_SOULKNIGHT)
+/* Call with the map and permission locks held and the payload owner checked. */
+static int discard_private_guest_pages_locked(uintptr_t base,size_t size) {
+    for(int i=0;i<g_nmap;i++)
+        if(g_map[i].kind==DM_MAP_KIND_STACK&&dm_map_overlaps(base,size,g_map[i].src,g_map[i].size))return 0;
+    for(unsigned i=0;i<g_npermission;i++)
+        if(dm_map_overlaps(base,size,g_permission[i].base,g_permission[i].size)&&
+           (g_permission[i].perm!=3||g_permission[i].attribute))return 0;
+    if(!private_anonymous_pages(base,size,1))return 0;
+    changing_control_mapping((void *)base,size);
+    int discarded=madvise((void *)base,size,MADV_DONTNEED)==0;
+    changed_control_mapping();
+    return discarded;
+}
+#endif
 #if defined(DM_LINUX_GFX) && defined(DM_LINUX_GAME_94012)
 int dm_linux_guest_discard_released_pages(uint64_t base,uint64_t size) {
     size_t page=dm_host_page_size();
     if(!page||!size||base%page||size%page)return 0;
     pthread_mutex_lock(&g_map_lock);
     pthread_rwlock_rdlock(&g_permission_lock);
-    int safe=dm_linux_guest_heap_contains(base,size);
-    for(int i=0;safe&&i<g_nmap;i++)
-        if(g_map[i].kind==DM_MAP_KIND_STACK&&dm_map_overlaps(base,size,g_map[i].src,g_map[i].size))safe=0;
-    for(unsigned i=0;safe&&i<g_npermission;i++)
-        if(dm_map_overlaps(base,size,g_permission[i].base,g_permission[i].size)&&
-           (g_permission[i].perm!=3||g_permission[i].attribute))safe=0;
-    if(safe&&private_anonymous_pages(base,size,1)){
-        changing_control_mapping((void *)(uintptr_t)base,size);
-        safe=madvise((void *)(uintptr_t)base,size,MADV_DONTNEED)==0;
-        changed_control_mapping();
-    }else safe=0;
+    int discarded=dm_linux_guest_heap_contains(base,size)&&discard_private_guest_pages_locked(base,size);
     pthread_rwlock_unlock(&g_permission_lock);
     pthread_mutex_unlock(&g_map_lock);
-    return safe;
+    return discarded;
+}
+#endif
+#ifdef DM_LINUX_SOULKNIGHT
+/* The SDK owns the span and holds its allocator lock. Keep its physical-map
+ * ledger intact: subsequent writes will fault in ordinary private zero pages. */
+int dm_linux_guest_discard_alias_pages(uintptr_t base,size_t size) {
+    size_t page=dm_host_page_size();
+    if(!page||!size||base%page||size%page||size>UINTPTR_MAX-base)return 0;
+    pthread_mutex_lock(&g_map_lock);
+    pthread_rwlock_rdlock(&g_permission_lock);
+    int discarded=dm_map_find_covering(g_map,g_nmap,base,size,DM_MAP_KIND_PHYSICAL)>=0&&
+                  discard_private_guest_pages_locked(base,size);
+    pthread_rwlock_unlock(&g_permission_lock);
+    pthread_mutex_unlock(&g_map_lock);
+    return discarded;
 }
 #endif
 #endif

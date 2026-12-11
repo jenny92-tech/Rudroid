@@ -14,7 +14,7 @@ SOUL_BINARY = soulknight-ns
 else
 $(error SOUL_RENDERER must be vulkan or gles)
 endif
-SOUL_SOURCES = $(SHARED_HOST_SRC) $(SOUL_GRAPHICS) ../host/hle_movie.c soulknight_ns/host.c soulknight_ns/services.c soulknight_ns/exit.c soulknight_ns/graphics.c
+SOUL_SOURCES = $(SHARED_HOST_SRC) $(SOUL_GRAPHICS) ../host/hle_movie.c soulknight_ns/host.c soulknight_ns/services.c soulknight_ns/exit.c soulknight_ns/graphics.c soulknight_ns/heap_pages.c
 SOUL_OBJECTS = $(foreach s,$(SOUL_SOURCES),$(OUT)/soulknight-objects/$(notdir $(s)).o)
 ifneq ($(words $(SOUL_OBJECTS)),$(words $(sort $(SOUL_OBJECTS))))
 $(error Soul Knight object basenames must be unique)

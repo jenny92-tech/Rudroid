@@ -33,6 +33,7 @@ int dm_linux_host_main(int argc,char **argv) {
     for(unsigned i=0;i<3;i++)if(strcmp(g_mod[i].name,names[i])||strcmp(g_mod[i].build_id,ids[i]))
         die("Soul Knight module identity differs: %s",names[i]);
     void soul_aspect_prepare(void);soul_aspect_prepare();
+    void soul_heap_pages_prepare(module_t *sdk);soul_heap_pages_prepare(&g_mod[2]);
     void guest_thread_init(void);guest_thread_init();
     uint32_t svc_thread_main_init(void);uint32_t handle=svc_thread_main_init();
     ((void (*)(void))required("_init_libc0"))();

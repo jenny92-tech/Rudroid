@@ -126,6 +126,27 @@ static void *promote_call(void *opaque) {
     dm_linux_alias_ram_pool((void *)(uintptr_t)call->address,call->size,0);
     atomic_store(&call->done,1);return NULL;
 }
+static void test_sdk_discard(size_t page) {
+    uint8_t *middle=g_alias+page;
+    CHECK(!physical(0x2c,g_alias,3*page));
+    memset(g_alias,0x51,3*page);
+    CHECK(!dm_linux_guest_discard_alias_pages((uintptr_t)middle+1,page));
+    CHECK(!dm_linux_guest_discard_alias_pages((uintptr_t)middle,3*page));
+    CHECK(!memory_svc(0x02,(uintptr_t)middle,page,1));
+    CHECK(!dm_linux_guest_discard_alias_pages((uintptr_t)middle,page));
+    CHECK(!memory_svc(0x02,(uintptr_t)middle,page,3));
+    fail_madvise_once=1;
+    CHECK(!dm_linux_guest_discard_alias_pages((uintptr_t)middle,page));
+    filled(middle,page,0x51);
+    CHECK(dm_linux_guest_discard_alias_pages((uintptr_t)middle,page));
+    unsigned char resident=1;
+    CHECK(!mincore(middle,page,&resident)&&!(resident&1));
+    check_span((uintptr_t)middle,(uintptr_t)g_alias,3*page,5,3);
+    filled(g_alias,page,0x51);filled(middle,page,0);filled(middle+page,page,0x51);
+    memset(middle,0x62,page);
+    CHECK(!physical(0x2c,middle,page));filled(middle,page,0x62);
+    CHECK(!physical(0x2d,g_alias,3*page));
+}
 #endif
 int main(int argc,char **argv) {
     long native_page=sysconf(_SC_PAGESIZE);CHECK(native_page>0);size_t page=(size_t)native_page;
@@ -137,6 +158,7 @@ int main(int argc,char **argv) {
     CHECK(!memory_svc(0x01,0,8*page,0));uint8_t *source=g_heap;
     memset(source,0x61,8*page);
 #ifdef DM_TEST_FILE_BACKING
+    test_sdk_discard(page);
     const char *root=getenv("DM_TEST_BACKING_ROOT");if(!root)root="/tmp";
     char directory[1400];CHECK(snprintf(directory,sizeof directory,"%s/svc-memory-XXXXXX",root)>0);
     CHECK(mkdtemp(directory));CHECK(!dm_linux_alias_backing_init(&g_alias_backing,directory,g_alias,g_alias_cap));
@@ -164,6 +186,10 @@ int main(int argc,char **argv) {
     }
 #endif
     for(size_t i=1;i<5;i++)memset(g_alias+i*page,(int)(0x20+i),page);
+#ifdef DM_TEST_FILE_BACKING
+    CHECK(!dm_linux_guest_discard_alias_pages((uintptr_t)(g_alias+2*page),page));
+    filled(g_alias+2*page,page,0x22);
+#endif
     CHECK(!physical(0x2d,g_alias+2*page,page));
     check_span((uintptr_t)(g_alias+page),(uintptr_t)(g_alias+page),page,5,3);
     check_span((uintptr_t)(g_alias+3*page),(uintptr_t)(g_alias+3*page),2*page,5,3);
