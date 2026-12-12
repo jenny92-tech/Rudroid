@@ -2,7 +2,7 @@
 
 The native build needs an ARM64 GNU/Linux compiler/sysroot, SDL2 and zlib development libraries, Vulkan headers, Make and Python 3. Game files are not needed to compile the runtime.
 
-From the Rudroid root, first run `cd crates/project/nx_loader`. These Make targets use the NX builder independently of Cargo. Keep the Rudroid checkout layout: the wrappers mount the NX subtree and the shared `crates/capability/linux/sdl_wayland/` sources read-only. The package gate reads both from that same checkout.
+From the Rudroid root, first run `cd crates/project/nx_loader`. These Make targets use the NX builder independently of Cargo. Keep the Rudroid checkout layout: the wrappers mount NX and the shared Linux sources from `build_revision.py::shared_inputs` read-only. Only the BC admission header is needed from `vulkan_bc/`. The package gate reads the same sources from that checkout.
 
 ## Existing cross-build environment
 
@@ -56,10 +56,12 @@ done
 
 On a Linux host with SDL2, zlib and Vulkan headers, run
 `make check-native-bc OUT="$out" CPPFLAGS="-I$D2R_VULKAN_HEADERS"`.
-This uses synthetic dispatch for the production 94012 NVN selection and
-tests each required feature, extent, mip and sample limit. The separate
-[process-private ICD tests](../../../../capability/linux/vulkan_bc/README.md)
-exercise the vendor side. GPU sampling and presentation need device probes.
+This uses synthetic Vulkan dispatch for 94012. It checks each format and
+limit, allocation failure cleanup, and the actual Tegra deswizzle and upload
+bytes with CPU decoding and direct staging independently enabled. The
+[portable inspector and optional shim tests](../../../../capability/linux/vulkan_bc/README.md)
+cover device enumeration and vendor-specific behavior separately.
+GPU sampling and presentation need device probes.
 
 ### Memory fixtures
 

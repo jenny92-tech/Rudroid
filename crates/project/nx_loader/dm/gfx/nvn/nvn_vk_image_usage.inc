@@ -46,7 +46,9 @@ static VkImageUsageFlags texture_compact_usage(const VTexture *t,VkImageUsageFla
     return usage;
 }
 static VkImageUsageFlags texture_initial_usage(const VTexture *t,int require_storage) {
-    if(texture_is_native_bc(t))return texture_sampled_usage;
+#ifdef DM_LINUX_HOST
+    if(texture_is_native_bc(t))return RD_BC_SAMPLED_USAGE;
+#endif
     VkFormatFeatureFlags features=format_properties(t->format).optimalTilingFeatures;
     VkImageUsageFlags usage=texture_sampled_usage;
     if(aspect(t->format)&VK_IMAGE_ASPECT_DEPTH_BIT) {
@@ -63,8 +65,9 @@ static VkImageUsageFlags texture_initial_usage(const VTexture *t,int require_sto
     return texture_compact_usage(t,usage);
 }
 
-static void texture_image_allocate(VTexture *t,VkImageUsageFlags usage,
-    VkImage *image,VkDeviceMemory *memory,VkImageView *view,uint64_t *allocation_size) {
+/* A failed create can leave its output undefined. Publish only a complete
+ * image, including its view, so an optional format can be retried safely. */
+static VkResult texture_image_allocate(VTexture *t) {
     const tex_t *source=&t->source;
     int one=source->d.target==NVN_TEXTURE_TARGET_1D||source->d.target==NVN_TEXTURE_TARGET_1D_ARRAY;
     int native_one=one&&!G.one_d_as_two;
@@ -74,26 +77,63 @@ static void texture_image_allocate(VTexture *t,VkImageUsageFlags usage,
     VkImageCreateInfo ii={.sType=VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,.imageType=volume?VK_IMAGE_TYPE_3D:native_one?VK_IMAGE_TYPE_1D:VK_IMAGE_TYPE_2D,
         .format=t->format,.flags=(cube||(layered&&!one&&t->width==t->height&&source->L.layers>=6&&t->width<=G.properties.limits.maxImageDimensionCube))?VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT:0,
         .extent={t->width,t->height,t->depth},.mipLevels=source->d.levels,.arrayLayers=source->L.layers,
-        .samples=VK_SAMPLE_COUNT_1_BIT,.tiling=VK_IMAGE_TILING_OPTIMAL,.usage=usage,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
+        .samples=VK_SAMPLE_COUNT_1_BIT,.tiling=VK_IMAGE_TILING_OPTIMAL,.usage=t->usage,.sharingMode=VK_SHARING_MODE_EXCLUSIVE};
     VkImageViewType view_type=volume?VK_IMAGE_VIEW_TYPE_3D:native_one?(layered?VK_IMAGE_VIEW_TYPE_1D_ARRAY:VK_IMAGE_VIEW_TYPE_1D):
         cube?(source->L.layers==6?VK_IMAGE_VIEW_TYPE_CUBE:VK_IMAGE_VIEW_TYPE_CUBE_ARRAY):layered?VK_IMAGE_VIEW_TYPE_2D_ARRAY:VK_IMAGE_VIEW_TYPE_2D;
     t->allocation_key=(NvnTextureAllocationKey){ii.flags,ii.imageType,ii.format,ii.extent.width,ii.extent.height,ii.extent.depth,
         ii.mipLevels,ii.arrayLayers,ii.samples,ii.tiling,ii.usage,ii.sharingMode,view_type};
     /* Reuse a complete, fence-retired, exact image allocation. Its first
      * transition uses UNDEFINED, discarding prior contents just like new. */
-    if(texture_allocation_take(&t->allocation_key,image,memory,view,allocation_size))return;
-    CHECK(vkCreateImage(G.device,&ii,NULL,image));VkMemoryRequirements requirements;
-    vkGetImageMemoryRequirements(G.device,*image,&requirements);
+    if(texture_allocation_take(&t->allocation_key,&t->image,&t->memory,&t->view,&t->allocation_size))
+        return VK_SUCCESS;
+    VkImage image;
+    VkResult status=vkCreateImage(G.device,&ii,NULL,&image);
+    if(status!=VK_SUCCESS)return status;
+    VkMemoryRequirements requirements={0};
+    vkGetImageMemoryRequirements(G.device,image,&requirements);
+    uint32_t index=find_memory_type(requirements.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if(!requirements.size||index==UINT32_MAX){
+        vkDestroyImage(G.device,image,NULL);
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
     VkMemoryAllocateInfo allocation={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=requirements.size,
-        .memoryTypeIndex=memory_type(requirements.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+        .memoryTypeIndex=index};
     texture_allocation_pressure(requirements.size);
-    *allocation_size=requirements.size;*memory=memory_allocate(&allocation,DM_VK_MEMORY_TEXTURE);CHECK(vkBindImageMemory(G.device,*image,*memory,0));
-    VkImageViewCreateInfo vi={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,.image=*image,.viewType=view_type,.format=t->format,
-        .subresourceRange={aspect(t->format)&VK_IMAGE_ASPECT_DEPTH_BIT?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT,
-            0,source->d.levels,0,source->L.layers}};
-    CHECK(vkCreateImageView(G.device,&vi,NULL,view));
+    VkDeviceMemory memory=memory_allocate(&allocation,DM_VK_MEMORY_TEXTURE);
+    status=vkBindImageMemory(G.device,image,memory,0);
+    VkImageView view;
+    if(status==VK_SUCCESS) {
+        VkImageViewCreateInfo vi={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,.image=image,.viewType=view_type,.format=t->format,
+            .subresourceRange={aspect(t->format)&VK_IMAGE_ASPECT_DEPTH_BIT?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT,
+                0,source->d.levels,0,source->L.layers}};
+        status=vkCreateImageView(G.device,&vi,NULL,&view);
+    }
+    if(status!=VK_SUCCESS) {
+        vkDestroyImage(G.device,image,NULL);
+        memory_release(memory,requirements.size,DM_VK_MEMORY_TEXTURE);
+        return status;
+    }
+    t->image=image;t->memory=memory;t->view=view;t->allocation_size=requirements.size;
     if(one&&G.one_d_as_two)fprintf(stderr,"[nvn-vulkan] IMAGE_1D_AS_2D serial=%llu extent=%u,%u layers=%u levels=%u shader_contract=Sample1DAs2D\n",
         (unsigned long long)t->serial,t->width,t->height,source->L.layers,source->d.levels);
+    return VK_SUCCESS;
+}
+
+/* Only the first, unpublished BC allocation can retry in place. A later
+ * change of use needs the snapshot and fence handling in texture_fallback_bc.
+ * Keep OOM and device loss visible instead of retrying a larger allocation. */
+static VkResult texture_allocate_initial(VTexture *t,uint32_t decoded_format,int decoded_bpp) {
+    t->usage=texture_initial_usage(t,0);
+    VkResult status=texture_image_allocate(t);
+    if(texture_is_native_bc(t)&&(status==VK_ERROR_FORMAT_NOT_SUPPORTED||
+            status==VK_ERROR_FEATURE_NOT_PRESENT||status==VK_ERROR_INITIALIZATION_FAILED)) {
+        t->format=texture_decoded_bc_format(decoded_format);
+        t->bpp=decoded_bpp;
+        t->usage=texture_initial_usage(t,0);
+        status=texture_image_allocate(t);
+        if(status==VK_SUCCESS)G.native_bc_fallbacks++;
+    }
+    return status;
 }
 /* Already-recorded descriptors and framebuffers retain the old backing
  * until the last owning submission retires with the texture. */
@@ -125,7 +165,7 @@ static void texture_require_storage(VTexture *t) {
         die("storage image format unsupported",t->format);
     if(t->before_storage)die("repeated image storage promotion",t->serial);
     VTexture upgraded=*t;upgraded.usage|=VK_IMAGE_USAGE_STORAGE_BIT;
-    texture_image_allocate(&upgraded,upgraded.usage,&upgraded.image,&upgraded.memory,&upgraded.view,&upgraded.allocation_size);
+    CHECK(texture_image_allocate(&upgraded));
     upgraded.layout=VK_IMAGE_LAYOUT_UNDEFINED;upgraded.mixed=0;memset(upgraded.lvl,0,sizeof upgraded.lvl);
     all_barrier();texture_transition(t,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     texture_transition(&upgraded,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);

@@ -62,9 +62,18 @@ class SourceRevisionTests(unittest.TestCase):
             hud.mkdir()
             for name in ('status_hud.c', 'status_hud.h'):
                 (hud / name).write_text('fixture')
+            bc = shared.parent / 'vulkan_bc'
+            bc.mkdir()
+            (bc / 'bc_sampling.h').write_text('Vulkan contract')
             for name in ('dm/linux/soulknight_ns','dm/host','dm/gfx','dm/android','dm/third_party/bcdec'):(root/name).mkdir(parents=True)
             (root/'dm/third_party/bcdec/bcdec.h').write_text('original third party')
             with patch.object(revision,'ROOT',root):
+                before = revision.source_revision()
+                (bc / 'shims').mkdir()
+                (bc / 'shims/driver.c').write_text('optional driver')
+                self.assertEqual(before, revision.source_revision())
+                (bc / 'bc_sampling.h').write_text('new admission rule')
+                self.assertNotEqual(before, revision.source_revision())
                 previous=revision.source_revision()
                 (shared / 'window.h').write_text('changed ABI')
                 current = revision.source_revision()

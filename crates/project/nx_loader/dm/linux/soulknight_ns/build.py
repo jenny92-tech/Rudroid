@@ -32,6 +32,7 @@ def build(backend='vulkan'):
              '--mount',f'type=bind,source={headers},target=/vk,readonly',
              '--mount',f'type=bind,source={root.parents[1]}/capability/linux/sdl_wayland,target=/crates/capability/linux/sdl_wayland,readonly',
              '--mount',f'type=bind,source={root.parents[1]}/capability/linux/status_hud,target=/crates/capability/linux/status_hud,readonly',
+             '--mount',f'type=bind,source={root.parents[1]}/capability/linux/vulkan_bc/bc_sampling.h,target=/crates/capability/linux/vulkan_bc/bc_sampling.h,readonly',
              '--mount',f'type=bind,source={root.parents[1]}/capability/linux/proc_memory,target=/crates/capability/linux/proc_memory,readonly',
              '--workdir','/crates/project/nx_loader/dm/linux',image,'make','--jobs=2',
              *([] if unchanged else ['-B','SOUL_REBUILD=1']),'-f','soulknight_ns/Makefile','OUT=/out','CPPFLAGS=-I/vk',

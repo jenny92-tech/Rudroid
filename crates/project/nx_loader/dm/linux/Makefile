@@ -80,7 +80,8 @@ HOSTCC ?= cc
 check-native-bc: | $(OUT)
 	$(HOSTCC) $(CPPFLAGS) $(HOSTCFLAGS) -O2 -std=gnu11 -ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-D_GNU_SOURCE -DDM_LINUX_HOST -DDM_LINUX_GFX -DDM_LINUX_GAME_94012 -DDM_LINUX_D2R -DTARGET_OS_IPHONE=0 \
-		-I../host -I../android -I../gfx/nvn -I../gfx/nvn/include tests/native_bc_host.c -lm -lz -ldl -pthread -o "$(OUT)/native-bc-host"
+		-I../host -I../android -I../gfx/nvn -I../gfx/nvn/include tests/native_bc_host.c ../gfx/tex/nvn_bcdec.c \
+		../gfx/nvn/nvn_tex.c ../gfx/tex/nvn_deswizzle.c -lm -lz -ldl -pthread -o "$(OUT)/native-bc-host"
 	"$(OUT)/native-bc-host"
 
 $(OUT)/texture-lifetime-host-probe: tests/texture_lifetime_host.c ../gfx/nvn/nvn_vk_texture_lifetime.inc ../gfx/nvn/nvn_vk_texture_forget.inc ../gfx/nvn/nvn_vk_texture_lifetime.h | $(OUT)
@@ -126,6 +127,7 @@ GFX_SRC = front_sdl.c keyboard_sdl.c exit_menu.c $(STATUS_HUD)/status_hud.c $(SD
 	../gfx/tex/nvn_deswizzle.c ../gfx/tex/nvn_bcdec.c
 GFX_HEADERS = $(SDL_WAYLAND)/window.h guest_heap_probe.inc $(wildcard ../gfx/nvn/*.h ../gfx/nvn/*.inc ../gfx/nvn/include/*.h ../android/nvn_*.h) audio_sdl.h memory_guard.h snapshot_store.h input_control.h keyboard_sdl.h keyboard_model.h d2r/auto_classic_input.h d2r/auto_classic_panel.h d2r/scale3d.h d2r/legacy_graphics.h d2r/native_hd.h d2r/native_hd_policy.h d2r/native_hd_94012.h d2r/native_hd_gate.h ../android/audio_aaudio.h ../android/audio_aaudio.inc
 GFX_HEADERS += ../third_party/bcdec/bcdec.h d2r/runtime_build.h build_revision.py runtime_identity.py display_size.h wait_trace.h d2r/cpu_pool_trim.h $(STATUS_HUD)/status_hud.h exit_menu.h exit_menu_glyphs.h
+GFX_HEADERS += ../../../../capability/linux/vulkan_bc/bc_sampling.h
 GFX_HEADERS += $(HOST_HEADERS) ../android/nvn_platform_present.inc ../android/render_scale.h ../android/scale3d_android.inc
 $(OUT)/astc-native-probe: $(HOST_SRC) $(GFX_SRC) $(GFX_HEADERS) tests/astc_native.c | $(OUT)
 	$(CC) $(CPPFLAGS) $(GAME_CPPFLAGS) -O2 -g -std=gnu11 -Wall -Wextra -Werror -Wno-format -Wno-unused-function -Wno-misleading-indentation -D_GNU_SOURCE -DDM_LINUX_HOST -DDM_LINUX_GFX -DTARGET_OS_IPHONE=0 -ffixed-x18 -fno-omit-frame-pointer -I../host -I../android -I../gfx/nvn -I../gfx/nvn/include -o "$@" $(HOST_SRC) $(filter-out front_sdl.c keyboard_sdl.c ../host/hle_swkbd.c ../gfx/nvn/nvn_vk.c,$(GFX_SRC)) tests/astc_native.c $(SDL2_LIBS) $(ZLIB_LIBS) -pthread -ldl -lm $(LDLIBS)

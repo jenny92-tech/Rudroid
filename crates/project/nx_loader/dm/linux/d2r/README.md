@@ -14,10 +14,17 @@ player profile directories are part of the delivery contract.
 ## 94012 native BC textures
 
 `DM_LINUX_NATIVE_BC=1` lets the Vulkan backend retain source BC blocks for
-ordinary sampled, single-layer 2D textures. Admission uses per-format filtering
-and transfer support plus image limits. The upload still deswizzles the Switch
-layout. On the verified Mali g24 firmware, select the process-local
-[BC ICD](../../../../../capability/linux/vulkan_bc/README.md) before startup.
+ordinary sampled, single-layer 2D textures. The shared [Vulkan format check](../../../../../capability/linux/vulkan_bc/bc_sampling.h)
+uses the selected device's per-format filtering, transfer and image limits.
+A native driver needs no additional component. The optional [driver shim](../../../../../capability/linux/vulkan_bc/README.md)
+is selected separately before startup on verified firmware. If a driver refuses
+the first BC image or view, discard the incomplete allocation and retry once
+with the decoded format. Out-of-memory and device-loss errors still propagate.
+
+Both paths deswizzle Switch layout. Retaining blocks avoids CPU decoding and
+reduces the staged bytes. Direct staging can separately remove the intermediate
+copy. It cannot bypass a required decode. Measure scene time and memory with
+each switch isolated. Staged bytes alone predict neither.
 
 Native BC images are CPU-owned. Operations that need writable or reinterpreted
 backing use the decoded path. A late transition reconstructs the last uploaded

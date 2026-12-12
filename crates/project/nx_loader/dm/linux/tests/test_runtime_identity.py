@@ -24,9 +24,18 @@ class RuntimeIdentityTests(unittest.TestCase):
             hud.mkdir()
             for name in ('status_hud.c', 'status_hud.h'):
                 (hud / name).write_text('fixture')
+            bc = shared.parent / 'vulkan_bc'
+            bc.mkdir()
+            (bc / 'bc_sampling.h').write_text('Vulkan contract')
             header=root/'dm/third_party/bcdec/bcdec.h'
             header.parent.mkdir(parents=True);header.write_text('synthetic decoder one')
             with patch.object(build_revision,'ROOT',root):
+                before = build_revision.source_revision()
+                (bc / 'shims').mkdir()
+                (bc / 'shims/driver.c').write_text('optional driver')
+                self.assertEqual(before, build_revision.source_revision())
+                (bc / 'bc_sampling.h').write_text('new admission rule')
+                self.assertNotEqual(before, build_revision.source_revision())
                 first=build_revision.source_revision()
                 (shared / 'window.c').write_text('changed implementation')
                 changed = build_revision.source_revision()

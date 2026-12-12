@@ -25,6 +25,7 @@
 #include "../../linux/wait_trace.h"
 #ifdef DM_LINUX_HOST
 #include "status_hud/status_hud.h"
+#include "vulkan_bc/bc_sampling.h"
 #include "../../linux/exit_menu.h"
 #endif
 #include "nvn_mtl.h"
@@ -605,10 +606,15 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL validation_message(VkDebugUtilsMessageSeve
 }
 
 static inline uint64_t prof_now(void) { return G.profile_detail?dm_android_nvn_clock_ns():0; }
-static uint32_t memory_type(uint32_t mask,VkMemoryPropertyFlags properties) {
+static uint32_t find_memory_type(uint32_t mask,VkMemoryPropertyFlags properties) {
     for(uint32_t i=0;i<G.memory.memoryTypeCount;i++) if((mask&(1u<<i)) &&
         (G.memory.memoryTypes[i].propertyFlags&properties)==properties) return i;
-    die("memory type",properties);
+    return UINT32_MAX;
+}
+static uint32_t memory_type(uint32_t mask,VkMemoryPropertyFlags properties) {
+    uint32_t index=find_memory_type(mask,properties);
+    if(index==UINT32_MAX)die("memory type",properties);
+    return index;
 }
 /* A separate short-held ledger mutex also covers startup allocations, before
  * the recorder starts owning G.lock. No driver call runs under this mutex. */
@@ -999,6 +1005,12 @@ static void backend_init(void) {
     enabled.shaderCullDistance=available.shaderCullDistance;G.shader_cull_distance=enabled.shaderCullDistance;
     enabled.imageCubeArray=available.imageCubeArray;
     enabled.textureCompressionASTC_LDR=available.textureCompressionASTC_LDR;
+#if defined(DM_LINUX_HOST) && defined(DM_LINUX_GAME_94012)
+    {const char *bc=getenv("DM_LINUX_NATIVE_BC");G.native_bc=bc&&!strcmp(bc,"1");}
+    /* Request the complete core feature only when advertised. Partial format
+     * support is checked separately for the exact image used for sampling. */
+    if(G.native_bc)enabled.textureCompressionBC=available.textureCompressionBC;
+#endif
     enabled.occlusionQueryPrecise=available.occlusionQueryPrecise;
     enabled.depthBiasClamp=available.depthBiasClamp;
     fprintf(stderr,"[nvn-vulkan] DEPTH_BIAS_CAPS clamp_supported=%u clamp_enabled=%u\n",available.depthBiasClamp,enabled.depthBiasClamp);
@@ -1107,9 +1119,6 @@ static void backend_init(void) {
     G.disable_resource_cache=getenv("DM_DISABLE_RESOURCE_CACHE")!=NULL;
     {const char *retain=getenv("DM_VK_RETAIN_RESOURCES");G.retain_resources=!retain||atoi(retain)!=0;}
     {const char *usage=getenv("DM_VK_IMAGE_USAGE_FLAGS");G.image_usage_by_flags=!usage||atoi(usage)!=0;}
-#if defined(DM_LINUX_HOST) && defined(DM_LINUX_GAME_94012)
-    {const char *bc=getenv("DM_LINUX_NATIVE_BC");G.native_bc=bc&&!strcmp(bc,"1");}
-#endif
     G.pool_range_stats=getenv("DM_POOL_RANGE_STATS")!=NULL;
     G.pool_owned_bypass=getenv("DM_POOL_OWNED_READ_BYPASS")!=NULL;
     G.disable_binding_plans=getenv("DM_DISABLE_BINDING_PLANS")!=NULL;
@@ -2311,6 +2320,7 @@ static const VkImageUsageFlags texture_sampled_usage = VK_IMAGE_USAGE_TRANSFER_S
     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 
 static VkFormat texture_native_bc_format(const tex_t *source) {
+#ifdef DM_LINUX_HOST
     static const VkFormat formats[] = {
         VK_FORMAT_BC1_RGB_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
         VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK,
@@ -2327,18 +2337,13 @@ static VkFormat texture_native_bc_format(const tex_t *source) {
        (source->d.flags&~NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT))
         return VK_FORMAT_UNDEFINED;
     VkFormat format=formats[index];
-    const VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
-        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    if((format_properties(format).optimalTilingFeatures&needed)!=needed)
-        return VK_FORMAT_UNDEFINED;
-    VkImageFormatProperties limits;
-    if(vkGetPhysicalDeviceImageFormatProperties(G.physical,format,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,
-            texture_sampled_usage,0,&limits)!=VK_SUCCESS ||
-       source->d.width>limits.maxExtent.width || source->d.height>limits.maxExtent.height ||
-       source->d.levels>limits.maxMipLevels || !(limits.sampleCounts&VK_SAMPLE_COUNT_1_BIT))
-        return VK_FORMAT_UNDEFINED;
-    return format;
+    return rd_bc_sampled_2d(G.physical,vkGetPhysicalDeviceImageFormatProperties,format,
+        format_properties(format).optimalTilingFeatures,source->d.width,source->d.height,source->d.levels)
+        ?format:VK_FORMAT_UNDEFINED;
+#else
+    (void)source;
+    return VK_FORMAT_UNDEFINED;
+#endif
 }
 
 static VkFormat texture_decoded_bc_format(uint32_t decoded) {
@@ -2658,7 +2663,7 @@ static void texture_fallback_bc(VTexture *t) {
     decoded.layout=VK_IMAGE_LAYOUT_UNDEFINED;
     decoded.mixed=0;
     memset(decoded.lvl,0,sizeof decoded.lvl);
-    texture_image_allocate(&decoded,decoded.usage,&decoded.image,&decoded.memory,&decoded.view,&decoded.allocation_size);
+    CHECK(texture_image_allocate(&decoded));
     uint64_t probe_started=resource_probe_now();
     resource_probe_transfer();
     all_barrier();
@@ -2712,11 +2717,9 @@ static VTexture *texture_acquire(const tex_t *source,int upload,TextureRef ref,i
         t->format=format(source->d.format);
         t->bpp=source->L.bpb;
     }
-    VkImageUsageFlags usage=texture_initial_usage(t,0);
-    t->usage=usage;
-    if(usage&VK_IMAGE_USAGE_STORAGE_BIT)G.image_usage_storage++;
+    CHECK(texture_allocate_initial(t,decoded_format,decoded_bpp));
+    if(t->usage&VK_IMAGE_USAGE_STORAGE_BIT)G.image_usage_storage++;
     else if(format_properties(t->format).optimalTilingFeatures&VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)G.image_usage_omitted++;
-    texture_image_allocate(t,usage,&t->image,&t->memory,&t->view,&t->allocation_size);
 #ifdef DM_LINUX_HOST
     /* The original ClearTexture makes this GPU-owned before any sample. */
     if(initial_clear_materialize(t))return t;
