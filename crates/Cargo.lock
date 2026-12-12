@@ -364,6 +364,7 @@ dependencies = [
 name = "rudroid-unity-gamepatch-vampire-survivors"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "rudroid-common",
  "rudroid-unity-common",
 ]

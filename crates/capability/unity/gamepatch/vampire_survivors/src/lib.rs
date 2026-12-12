@@ -10,6 +10,9 @@ use rudroid_common::{
     ModuleKind,
 };
 use rudroid_unity_common::il2cpp::{GcHandles, Il2cpp, Inventory};
+mod sampler;
+mod probe;
+
 use std::{
     ffi::{c_void, CStr, CString},
     sync::{
@@ -152,6 +155,13 @@ extern "C" fn ready(_event: Option<&RudroidModuleEvent>, _user: *mut c_void) {
     // so Shader.Find is quiescent.
     if let Err(reason) = unsafe { install(api, module) } {
         log(reason);
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if api.config_bool(c"game_patches.vampire_survivors.trace_preloader", false) {
+        // SAFETY: same module/quiescence contract as the shader patch above.
+        if let Err(reason) = unsafe { probe::install(api, module) } {
+            log(reason);
+        }
     }
     #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
     log(c"debug shader detour requires Linux ARM64");
