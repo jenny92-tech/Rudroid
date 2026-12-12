@@ -364,19 +364,7 @@ extern "C" fn pack_query_run(env:JniEnv,job:JObject){
     env.delete_local_ref(names);
     env.delete_local_ref(callback);
 }
-extern "C" fn pack_states<const UNITY6: bool>(env:JniEnv,wrapper:JObject,names:JObject,callback:JObject){
-    // Unity 6 can wait for its core pack results before returning to the
-    // player loop that drains UI jobs. Only this local, immutable lookup can
-    // complete inline. Keep managed proxy listeners on the main Looper.
-    if UNITY6 && !callback.is_null() {
-        let core = env.find_class(CORE_PACK_CALLBACK);
-        let startup = env.is_instance_of(callback, core);
-        env.delete_local_ref(core);
-        if startup {
-            rudroid_common::diagnostic!("[PAD] core query inline");
-            return pack_states_now(env, wrapper, names, callback);
-        }
-    }
+extern "C" fn pack_states(env:JniEnv,_wrapper:JObject,names:JObject,callback:JObject){
     rudroid_common::diagnostic!("[PAD] query enqueue");
     let job = allocate(env, PACK_QUERY);
     env.set_object_field(job, pack_query_field(env, c"names"), names);
@@ -384,10 +372,10 @@ extern "C" fn pack_states<const UNITY6: bool>(env:JniEnv,wrapper:JObject,names:J
     rudroid_common::jni_abi::post_main_runnable(env, job);
     env.delete_local_ref(job);
 }
-extern "C" fn pack_state<const UNITY6: bool>(env:JniEnv,wrapper:JObject,name:JObject,callback:JObject){
+extern "C" fn pack_state(env:JniEnv,wrapper:JObject,name:JObject,callback:JObject){
     let class = env.find_class(c"java/lang/String");
     let names = env.new_object_array(1, class, name);
-    pack_states::<UNITY6>(env, wrapper, names, callback);
+    pack_states(env, wrapper, names, callback);
     env.delete_local_ref(names);
     env.delete_local_ref(class);
 }
@@ -506,10 +494,8 @@ fn natives(legacy:bool) -> Vec<(&'static CStr, Vec<Native>)> {
             Native::new1(c"removeAssetPack",c"(Ljava/lang/String;)V",retain_local_pack),
             Native::new1(c"registerDownloadStatusListener",c"(Lcom/unity3d/player/IAssetPackManagerDownloadStatusCallback;)Ljava/lang/Object;",listener_token),
             Native::new1(c"unregisterDownloadStatusListener",c"(Ljava/lang/Object;)V",discard_listener),
-            Native::new2(c"getAssetPackState",c"(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V",
-                if legacy { pack_state::<false> } else { pack_state::<true> }),
-            Native::new2(c"getAssetPackStates",c"([Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V",
-                if legacy { pack_states::<false> } else { pack_states::<true> }),
+            Native::new2(c"getAssetPackState",c"(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V",pack_state),
+            Native::new2(c"getAssetPackStates",c"([Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V",pack_states),
             Native::new0(c"playCoreApiMissing",c"()Z",unavailable),
         ]),
     ];

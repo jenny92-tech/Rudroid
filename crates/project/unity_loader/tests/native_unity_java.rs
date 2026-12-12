@@ -45,7 +45,7 @@ extern "C" fn reflect_invoke(
     std::ptr::null_mut()
 }
 // Exercise the real JNI wrapper without entering a frame or waiting on a timeout.
-fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject, legacy: bool) {
+fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject) {
     thread_local! {
         static RESULTS: std::cell::RefCell<Vec<(String, i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -82,32 +82,51 @@ fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject, legacy: bool
         c"([Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V").unwrap();
     let single = env.method(pad, c"getAssetPackState",
         c"(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V").unwrap();
+    // Like a separate UnityMain, this caller has its own Looper. The PAD
+    // result must survive its exit and only run on the creator's UI queue.
+    let vm = host_api::table().java_vm().unwrap();
+    std::thread::spawn(move || {
+        let env = vm.attach_current_thread().unwrap();
+        let looper = env.find_class(c"org/rudroid/runtime/CallerLooper");
+        assert!(env.call_static_boolean(looper, env.static_method(looper, c"begin", c"()Z").unwrap(), &[]));
+        let pad = env.find_class(c"com/unity3d/player/PlayAssetDeliveryUnityWrapper");
+        let get = env.static_method(pad, c"getInstance",
+            c"()Lcom/unity3d/player/PlayAssetDeliveryUnityWrapper;").unwrap();
+        let wrapper = env.call_static_object(pad, get, &[]);
+        let callback = env.alloc_object(env.find_class(c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks"));
+        let name = env.new_string_utf(c"WorkerPack");
+        env.call_void(wrapper, single, &[Arg::object(name), Arg::object(callback)]);
+        let inline = RESULTS.with(|results| results.take());
+        env.call_static_void(looper, env.static_method(looper, c"drain", c"()V").unwrap(), &[]);
+        env.call_static_void(looper, env.static_method(looper, c"finish", c"()V").unwrap(), &[]);
+        clean(env);
+        assert_eq!(vm.detach_current_thread(), 0);
+        assert!(inline.is_empty(), "PAD ran inline on the worker: {inline:?}");
+        RESULTS.with(|results| assert!(results.borrow().is_empty(), "PAD ran on the worker Looper"));
+    }).join().unwrap();
     env.call_void(wrapper, batch, &[Arg::object(names), Arg::object(callback)]);
-    env.call_void(wrapper, single, &[Arg::object(missing), Arg::object(callback)]);
     clean(env);
     env.call_void(wrapper, single, &[Arg::object(installed), Arg::object(other)]);
+    clean(env);
+    // Core and ordinary listeners must not re-enter the caller during a query.
+    RESULTS.with(|results| assert!(results.borrow().is_empty(), "core results must stay queued"));
     assert_eq!(LISTENERS.load(Ordering::SeqCst), 0, "listeners must stay queued");
+    // The queued jobs must retain the callbacks and names after the caller returns.
+    for local in [core, callback, class, other, string, installed, empty, missing, names] {
+        env.delete_local_ref(local);
+    }
     let expected = vec![
+        ("WorkerPack".to_owned(), 8, -2),
         ("UnityDataAssetPack".to_owned(), 4, 0),
         ("UnityStreamingAssetsPack".to_owned(), 8, -2),
         ("MissingPack".to_owned(), 8, -2),
-        ("MissingPack".to_owned(), 8, -2),
     ];
-    RESULTS.with(|results| {
-        if legacy {
-            assert!(results.borrow().is_empty());
-        } else {
-            assert_eq!(*results.borrow(), expected, "startup cannot pump UI jobs");
-        }
-    });
     let ui = env.find_class(c"org/rudroid/runtime/UiThread");
     env.call_static_void(ui, env.static_method(ui, c"drain", c"()V").unwrap(), &[]);
+    env.delete_local_ref(ui);
     clean(env);
     RESULTS.with(|results| assert_eq!(*results.borrow(), expected, "deliver exactly once"));
     assert_eq!(LISTENERS.load(Ordering::SeqCst), 1);
-    for local in [core, callback, class, other, string, installed, empty, missing, names, ui] {
-        env.delete_local_ref(local);
-    }
 }
 
 fn statfs_contract(env: JniEnv) {
@@ -811,7 +830,7 @@ fn production_profiles_share_java_services_with_their_own_signatures() {
     clean(env);
 
     if storage_root.is_some() {
-        pad_status_contract(env, pad, wrapper, legacy);
+        pad_status_contract(env, pad, wrapper);
     }
 
     let reflection = env.find_class(c"com/unity3d/player/ReflectionHelper");
