@@ -84,6 +84,12 @@ check-native-bc: | $(OUT)
 		../gfx/nvn/nvn_tex.c ../gfx/tex/nvn_deswizzle.c -lm -lz -ldl -pthread -o "$(OUT)/native-bc-host"
 	"$(OUT)/native-bc-host"
 
+.PHONY: check-clear-unorm
+check-clear-unorm: | $(OUT)
+	$(HOSTCC) $(CPPFLAGS) $(HOSTCFLAGS) -std=gnu11 -O2 -Wall -Wextra -Werror -DDM_LINUX_HOST \
+		tests/clear_unorm.c -lm -o "$(OUT)/clear-unorm-host"
+	"$(OUT)/clear-unorm-host"
+
 $(OUT)/texture-lifetime-host-probe: tests/texture_lifetime_host.c ../gfx/nvn/nvn_vk_texture_lifetime.inc ../gfx/nvn/nvn_vk_texture_forget.inc ../gfx/nvn/nvn_vk_texture_lifetime.h | $(OUT)
 	$(CC) $(CFLAGS) -Wno-misleading-indentation -DDM_LINUX_HOST -o "$@" "$<" -pthread
 

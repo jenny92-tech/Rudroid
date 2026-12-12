@@ -12,6 +12,7 @@
 #include "nvn_native_window.h"
 #include "nvn_obj.h"
 #include "nvn_vk_attachment_plan.h"
+#include "nvn_vk_clear.h"
 #include "nvn_vk_counter_plan.h"
 #include "nvn_vk_counter_deferred.h"
 #include "nvn_vk_classic_plan.h"
@@ -5656,9 +5657,7 @@ static void clear_tex(const p_clear_tex *p) {
     for(int i=0;i<channels;i++) {
         double value=p->is_uint?(double)p->c.u[i]:(double)p->c.f[i];
         if(unorm) {
-            value=fmax(0,fmin(1,value));
-            if(nvn==NVN_FORMAT_RGBA8_SRGB && i<3)value=value<=0.0031308?12.92*value:1.055*pow(value,1.0/2.4)-0.055;
-            pixel[i]=(uint8_t)floor(value*255+0.5);
+            pixel[i]=nvn_clear_unorm8(value,nvn==NVN_FORMAT_RGBA8_SRGB && i<3);
         }else if(integer==1)pixel[i]=(uint8_t)fmax(0,fmin(255,value));
         else if(integer==4) {uint32_t u=p->is_uint?p->c.u[i]:(uint32_t)fmax(0,fmin(4294967295.0,value));memcpy(pixel+i*4,&u,4);}
         else if(floating) {float f=(float)value;memcpy(pixel+i*4,&f,4);}

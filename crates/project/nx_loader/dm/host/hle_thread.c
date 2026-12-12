@@ -35,6 +35,7 @@
 #ifdef DM_LINUX_HOST
 #include <stdatomic.h>
 #include <ucontext.h>
+#include <sys/syscall.h>
 #include <limits.h>
 #endif
 
@@ -68,7 +69,7 @@ typedef struct thr {
     int closed;                // 句柄已关：与 exited 同时成立才释放对象（Horizon：线程对象随最后一个引用消失） | Handle closed: the object is freed only when this holds together with exited (Horizon: the thread object goes away with the last reference)
     uint64_t nsvc;             // SVC 次数（现场导出用） | SVC count (for the state dump)
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
-    pid_t tid;                // Bionic kernel tid, diagnostic only
+    pid_t tid;                // Linux kernel TID, diagnostic only
 #else
     mach_port_t mport;         // 宿主线程端口（取 CPU 时间） | Host thread port (to get CPU time)
 #endif
@@ -214,11 +215,22 @@ extern void dm_thread_enter(uint64_t entry, uint64_t arg, uint64_t sp);   // ent
 uint32_t (*dm_thread_tick_fn)(void);   // 取当前游戏拍；diag.c 初始化时登记（单测不登记，拍号记 0） | Gets the current game tick; registered when diag.c initializes (unit tests do not register it, the tick number is recorded as 0)
 void crash_thread_init(void);
 void guest_thread_init(void);   // thread.c：每线程 TSD 槽（门、x18、TLS、TLR）唯一设置点 | thread.c: the single place that sets the per-thread TSD slots (gate, x18, TLS, TLR)
+#if defined(__ANDROID__) || defined(DM_LINUX_HOST)
+static pid_t host_thread_id(void) {
+#ifdef DM_LINUX_HOST
+    /* The libc gettid wrapper adds a GLIBC_2.30 import to every Linux
+     * renderer, even when diagnostics are off. Use the same kernel TID. */
+    return (pid_t)syscall(SYS_gettid);
+#else
+    return gettid();
+#endif
+}
+#endif
 static void *thread_main(void *p) {
     thr_t *t = p;
     pthread_setspecific(g_keythr, t);
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
-    t->tid = gettid();
+    t->tid = host_thread_id();
     t->qos = UINT32_MAX;       // Apple QoS has no Bionic equivalent; do not report a made-up class.
 #else
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
@@ -283,7 +295,7 @@ uint32_t svc_thread_main_init(void) {
     cond_init(&t->cv);
     t->started = 1; t->prio = 44; t->core = 0; t->mask = 7; t->pt = pthread_self();
 #if defined(__ANDROID__) || defined(DM_LINUX_HOST)
-    t->tid = gettid(); t->qos = UINT32_MAX;
+    t->tid = host_thread_id(); t->qos = UINT32_MAX;
 #else
     t->mport = pthread_mach_thread_np(t->pt);
 #endif

@@ -63,6 +63,16 @@ bytes with CPU decoding and direct staging independently enabled. The
 cover device enumeration and vendor-specific behavior separately.
 GPU sampling and presentation need device probes.
 
+### Linux startup compatibility
+
+Use `make check-clear-unorm OUT="$out"` with a native Linux compiler. On
+AArch64 glibc this compares the explicitly selected compatibility symbol
+against the toolchain's default `pow` at every unorm8 rounding boundary.
+The thread handle fixture also distinguishes the process leader from worker
+TIDs. Audit the final ARM64 executables with `crates/scripts/linux_abi.py`.
+The comparison fixture deliberately imports both math symbols. Results for
+the release executable cover its own imports only, not a device's ICD or WSI.
+
 ### Memory fixtures
 
 The native CPU fixtures `anonymous-physical-memory-probe`, `file-backed-physical-memory-probe`

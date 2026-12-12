@@ -26,7 +26,7 @@ uintptr_t *dm_linux_slots(void) { static _Thread_local uintptr_t slots[8];return
 #endif
 #include DM_TEST_HLE_THREAD_SOURCE
 
-typedef struct { int number;uint64_t regs[31];thr_t *current;_Atomic int ready,done; } query;
+typedef struct { int number;uint64_t regs[31];thr_t *current;pid_t tid;_Atomic int ready,done; } query;
 static void request(query *q,int number,uint32_t handle) {
     *q=(query){.number=number};
     switch(number) {
@@ -40,6 +40,7 @@ static void request(query *q,int number,uint32_t handle) {
 }
 static void *run_query(void *opaque) {
     query *q=opaque;if(q->current&&pthread_setspecific(g_keythr,q->current))abort();
+    q->tid=host_thread_id();
     atomic_store(&q->ready,1);
     if(!svc_thread(q->number,q->regs))abort();
     if(q->current&&pthread_setspecific(g_keythr,NULL))abort();
@@ -59,6 +60,7 @@ static void success_values(const query *q) {
     if(q->number==0x25)CHECK(q->regs[1]==0x1234);
 }
 int main(void) {
+    CHECK(host_thread_id()==getpid());
     CHECK(!pthread_key_create(&g_keythr,NULL));
     const int operations[]={0x0c,0x0d,0x0e,0x0f,0x10,0x25};
     for(size_t i=0;i<sizeof operations/sizeof operations[0];i++) {
@@ -73,6 +75,7 @@ int main(void) {
         uint64_t deadline=now_ns()+1000000000;
         while(!atomic_load(&concurrent.ready)&&now_ns()<deadline)sched_yield();
         CHECK(atomic_load(&concurrent.ready));
+        CHECK(concurrent.tid>0&&concurrent.tid!=getpid());
         /* An unlocked old query completes while G is held. The corrected
          * path must remain blocked until the handle table can be accessed. */
         deadline=now_ns()+100000000;
