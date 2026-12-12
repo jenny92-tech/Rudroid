@@ -74,8 +74,10 @@ fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject, legacy: bool
     let string = env.find_class(c"java/lang/String");
     let installed = env.new_string_utf(c"UnityDataAssetPack");
     let missing = env.new_string_utf(c"MissingPack");
-    let names = env.new_object_array(2, string, installed);
-    env.set_object_array_element(names, 1, missing);
+    let empty = env.new_string_utf(c"UnityStreamingAssetsPack");
+    let names = env.new_object_array(3, string, installed);
+    env.set_object_array_element(names, 1, empty);
+    env.set_object_array_element(names, 2, missing);
     let batch = env.method(pad, c"getAssetPackStates",
         c"([Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V").unwrap();
     let single = env.method(pad, c"getAssetPackState",
@@ -87,6 +89,7 @@ fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject, legacy: bool
     assert_eq!(LISTENERS.load(Ordering::SeqCst), 0, "listeners must stay queued");
     let expected = vec![
         ("UnityDataAssetPack".to_owned(), 4, 0),
+        ("UnityStreamingAssetsPack".to_owned(), 8, -2),
         ("MissingPack".to_owned(), 8, -2),
         ("MissingPack".to_owned(), 8, -2),
     ];
@@ -102,7 +105,7 @@ fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject, legacy: bool
     clean(env);
     RESULTS.with(|results| assert_eq!(*results.borrow(), expected, "deliver exactly once"));
     assert_eq!(LISTENERS.load(Ordering::SeqCst), 1);
-    for local in [core, callback, class, other, string, installed, missing, names, ui] {
+    for local in [core, callback, class, other, string, installed, empty, missing, names, ui] {
         env.delete_local_ref(local);
     }
 }
@@ -489,7 +492,11 @@ fn configured_storage_paths_and_owners_survive_both_profile_bridges() {
     for profile in ["unity_2021_3", "unity_6"] {
         let fixture = root.join(profile);
         std::fs::create_dir(&fixture).unwrap();
-        std::fs::create_dir_all(fixture.join("gamedata/assetpacks/UnityDataAssetPack/assets")).unwrap();
+        let packs = fixture.join("gamedata/assetpacks");
+        let aa = packs.join("UnityDataAssetPack/assets/aa");
+        std::fs::create_dir_all(&aa).unwrap();
+        std::fs::write(aa.join("settings.json"), b"{}").unwrap();
+        std::fs::create_dir_all(packs.join("UnityStreamingAssetsPack/assets")).unwrap();
         if profile == "unity_6" {
             for name in ["obb 一", "obb 二"] {
                 std::fs::create_dir(fixture.join(name)).unwrap();

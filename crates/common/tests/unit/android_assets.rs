@@ -41,6 +41,56 @@ fn answer(
 }
 
 #[test]
+fn empty_pack_trees_are_absent_from_roots_and_split_metadata() {
+    let t = Tree::new();
+    let packs = t.0.join("assetpacks");
+    std::fs::create_dir_all(packs.join("Empty/assets")).unwrap();
+    std::fs::create_dir_all(packs.join("Nested/assets/aa/Android")).unwrap();
+    t.file("assetpacks/Nested/AndroidManifest.xml", "metadata");
+    t.file("assetpacks/NoAssets/manifest", "metadata");
+    t.file(
+        "assetpacks/UnityDataAssetPack/assets/aa/settings.json",
+        "{}",
+    );
+
+    let r = t.resolver().with_packs().unwrap();
+    assert_eq!(r.pack_count(), 1);
+    for name in [c"Empty", c"Nested", c"NoAssets"] {
+        assert_eq!(answer(&r, PACK_ROOT, c"", Some(name)).unwrap(), None);
+    }
+    assert_eq!(
+        answer(&r, SPLIT, c"", None).unwrap(),
+        Some(t.0.join("split_UnityDataAssetPack.apk"))
+    );
+    assert_eq!(
+        r.query(&AssetRequest::new(SPLIT, c"", None, 1)).unwrap(),
+        None
+    );
+    assert_eq!(
+        answer(&r, MERGED, c"aa/settings.json", None).unwrap(),
+        Some(packs.join("UnityDataAssetPack/assets/aa/settings.json"))
+    );
+}
+
+#[test]
+fn pack_discovery_does_not_follow_directory_links_or_hide_scan_errors() {
+    use std::os::unix::fs::symlink;
+
+    let t = Tree::new();
+    let assets = t.0.join("assetpacks/Empty/assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    symlink(".", assets.join("cycle")).unwrap();
+    assert_eq!(t.resolver().with_packs().unwrap().pack_count(), 0);
+
+    // A loop at the scan root fails even for root in the test container.
+    let broken = t.0.join("assetpacks/Broken");
+    std::fs::create_dir(&broken).unwrap();
+    symlink("assets", broken.join("assets")).unwrap();
+    let err = t.resolver().with_packs().err().expect("scan must fail");
+    assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+}
+
+#[test]
 fn pack_overlay_is_presence_selected_and_critical_payload_never_falls_back() {
     let t = Tree::new();
     t.file("assets/bin/Data/data.unity3d", "base");

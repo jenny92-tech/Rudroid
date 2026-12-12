@@ -91,6 +91,34 @@ fn encoded(path: &Path) -> Result<Vec<u8>, AssetError> {
     Ok(out)
 }
 
+// An empty extraction can make Unity select a streaming root that contains
+// no files. Check once before publishing the pack to both JNI and split APIs.
+fn has_pack_payload(assets: &Path) -> std::io::Result<bool> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+
+    let mut pending = vec![assets.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Err(e) if dir == assets && matches!(e.kind(), NotFound | NotADirectory) => {
+                return Ok(false);
+            }
+            result => result?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            // Don't walk links inside the tree or open the resource files.
+            let kind = entry.file_type()?;
+            if kind.is_file() {
+                return Ok(true);
+            }
+            if kind.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(false)
+}
+
 impl AssetResolver {
     pub fn new(root: PathBuf, shader_cache: Option<PathBuf>, block_analytics: bool) -> Self {
         let absolute = |p: PathBuf| if p.is_absolute() { p } else { root.join(p) };
@@ -115,10 +143,11 @@ impl AssetResolver {
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
-            if pack_name(name.as_bytes()) && entry.path().join("assets").is_dir() {
+            let assets = entry.path().join("assets");
+            if pack_name(name.as_bytes()) && has_pack_payload(&assets)? {
                 next.packs.push((
                     CString::new(name.as_bytes()).map_err(std::io::Error::other)?,
-                    entry.path().join("assets"),
+                    assets,
                 ));
             }
         }
