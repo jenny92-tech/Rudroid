@@ -315,6 +315,17 @@ impl Il2cpp {
         call!(self.image_get_name(image.as_ptr())).and_then(|name| owned(name))
     }
 
+    /// Every class declared in `image`, in metadata order. Read-only inventory
+    /// used by diagnostics that must name a type before it can be resolved.
+    pub fn image_classes(&self, image: Image) -> Vec<Class> {
+        if image.1 != self.base { return Vec::new(); }
+        let Some(count) = call!(self.image_get_class_count(image.as_ptr())) else { return Vec::new() };
+        (0..count)
+            .filter_map(|index| call!(self.image_get_class(image.as_ptr(), index)))
+            .filter_map(|raw| Class::new(raw, self.base))
+            .collect()
+    }
+
     /// First image whose name contains `want` (e.g. `Assembly-CSharp`).
     pub fn find_image(&self, want: &str) -> Option<Image> {
         self.images().into_iter().find(|&image| self.image_name(image).is_some_and(|name| name.contains(want)))
@@ -334,6 +345,17 @@ impl Il2cpp {
     }
 
     /// `namespace.name` from the first image that defines it.
+    /// The runtime class of a live managed object: the header's first word is
+    /// its `Il2CppClass*`.
+    pub fn class_of_object(&self, object: *mut c_void) -> Option<Class> {
+        if object.is_null() {
+            return None;
+        }
+        // SAFETY: every managed object begins with its class pointer.
+        let klass = unsafe { *(object as *const Ptr) };
+        Class::new(klass, self.base)
+    }
+
     pub fn find_class(&self, namespace: &CStr, name: &CStr) -> Option<Class> {
         self.images().into_iter().find_map(|image| self.class_from_name(image, namespace, name))
     }

@@ -32,7 +32,7 @@ cross-cdylib static state.
 | Managed gateway | `build.rs`, `src/managed_gateway.S` | Private AAPCS64 slot dispatch archive |
 | Crate root | `src/lib.rs` | Module list, Mono/startup/boot re-exports, `RUDROID_UNITY_PROFILE_*` |
 | Player JNI | `src/player_jni.rs` | `PlayerInputDispatch` / `PlayerInput` / `dispatch_player_input_event` / `finish_player` |
-| IL2CPP | `src/il2cpp.rs`, `src/il2cpp_managed.rs` | Export binding, typed methods, rooted calls |
+| IL2CPP | `src/il2cpp.rs`, `src/il2cpp_managed.rs` | Export binding, typed methods, rooted calls, metadata-order class enumeration and first-word managed-object class lookup |
 | IL2CPP ABI | `src/il2cpp_abi.rs` | Exact version GC-handle evidence |
 | Managed hooks | `src/managed_hooks.rs` | Config patch plans and scalar/reference detours |
 | HUD / touch | `src/hud_layout.rs`, `src/touch_controls.rs` | Rooted layout and TouchManager helpers |
