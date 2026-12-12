@@ -64,7 +64,12 @@ Rudroid 的可执行入口分三类，**先查本表再动手**；禁止为同�
 | `--probe-vulkan` | 有界原生 Vulkan 预检（不加载游戏、不报游戏帧） |
 | `crates/scripts/guest-exec-view.py` | 启动器显式选用：noexec 介质上的可执行库视图 + 有界网络命名空间；无资源拷贝、无常驻监督 |
 | `RUDROID_DIAGNOSTICS=1` | 打开普通诊断日志；默认安静，错误/致命仍可见 |
+| `RUDROID_DIAGNOSTIC_SYNC=1` | 诊断开启时的私有等待观察：标量调用者地址、匿名生命周期/通知元数据（限流） |
+| `RUDROID_DIAGNOSTIC_COND=0` | 关闭诊断下的 condvar 等待/通知探针（默认随 `RUDROID_DIAGNOSTICS=1` 打开，有界） |
+| `RUDROID_DIAGNOSTIC_JNI_CALL=0` | 关闭诊断下的反射方法解析日志（`[JVMCALL] 名字+签名`，≤1200 行） |
 | `RUDROID_SKIP_GUEST=1` | run 降级为插件/phase 烟测；不算启动验收 |
+| `game_patches.vampire_survivors.trace_preloader` | Title 级开关：装载/协程/启动链探针与按需转储（`/tmp/vs_*`），只读不写 guest 状态 |
+| `VS_SAMPLER=1` | 同一 Title 的 IL2CPP 类表 + 主线程采样式栈采样；会拖慢预载，默认关 |
 | kit feature `diag-probes`（`--diag-probes` 构建） | 几何/Wayland interval/帧捕获等私有探针；生产 kit 不要带；须同时 `RUDROID_DIAGNOSTICS=1` |
 
 策略与门禁见 RUNTIME-POLICY；Mono 激活见 [UNITY-MONO](../crates/docs/UNITY-MONO.md)。

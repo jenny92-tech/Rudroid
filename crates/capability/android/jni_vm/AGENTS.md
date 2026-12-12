@@ -38,6 +38,10 @@ Capability `android_jni_vm`, `Kind::Runtime`, artifact `libandroid_jni_vm.so` (c
   COMMIT retains the copy/root, final release/ABORT retire both. Critical access
   remains subject to JNI restrictions. Strings own lazy alternate encodings and
   keep immutable backing storage alive through the final borrow/pin.
+- With diagnostics on, reflection method resolution logs at most 1200
+  `[JVMCALL] name+signature` lines (`RUDROID_DIAGNOSTIC_JNI_CALL=0` silences it).
+  The trace prints the descriptor the lookup already holds and changes neither
+  the resolved slot nor any error state.
 - Asset streams use bounded shared read-ahead and release File/budget on close
   or last owner. Scanner accepts UTF-8 whole-stream `\A`/`\z`, not arbitrary regexes.
   Integer parsing borrows UTF-16 without temporary strings.

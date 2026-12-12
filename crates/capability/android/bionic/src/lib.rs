@@ -31,6 +31,8 @@ mod sync;
 #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
 mod sync_observation;
 #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
+mod cond_probe;
+#[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
 mod threads;
 
 rudroid_common::declare_descriptor!(

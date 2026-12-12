@@ -131,6 +131,8 @@ pub(super) fn register(env: JniEnv) -> i32 {
     if env.register_class(c"android/app/ActivityThread", &thread_surface) != 0 { return -1; }
     let status=register_services(env);
     if status!=0 { return status; }
+    let status=super::dialogs::register(env);
+    if status!=0 { return status; }
     let status=super::intent_extras::register(env);
     if status!=0 {return status;}
     let status=super::intent_filter::register(env);

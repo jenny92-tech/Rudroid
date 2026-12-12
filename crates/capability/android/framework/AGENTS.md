@@ -114,6 +114,7 @@ Every runnable kit deploys exactly one.
 | Input | `src/input.rs` | Device-tagged events and calibrated axis getters/MotionRanges (HAT ranges require the producer-owned hasHatAxes flag); InputManager listener roots are promoted under the ownership lock, then callbacks run outside locks, optionally through Handler-owned Runnables; physical ids remain non-virtual |
 | Key codes | `src/keycodes.rs` | Android 15 `KeyEvent` constant table |
 | Lifecycle | `src/lifecycle.rs` | Bounded shutdown hooks, `shutdown`, `finish` |
+| Dialogs | `src/dialogs.rs` | Headless `AlertDialog`/`Builder` facade: records title/message/button text, returns the builder, never renders, never blocks |
 | Unit tests | `tests/unit/` | Class set, catalog fallback, hooks, session join via fake JNI tables |
 
 JNI object factories live in `src/jni_helpers.rs`, package path selection in `src/package_paths.rs` and service registrations in `src/service_registration.rs`. The VM owns boxed Integer, Long and Boolean fields and accessors.

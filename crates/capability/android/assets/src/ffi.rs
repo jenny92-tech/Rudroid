@@ -93,7 +93,24 @@ unsafe extern "C" fn open(mgr: *mut c_void, name: *const c_char, mode: i32) -> *
     };
     // SAFETY: the caller lends a NUL-terminated name for this synchronous query.
     let name = unsafe { CStr::from_ptr(name) };
-    let Some(path) = host.asset_path(query::MERGED, name, None, 0).ok().flatten() else {
+    let resolved = host.asset_path(query::MERGED, name, None, 0).ok().flatten();
+    // Bounded trace: this is the only place the engine asks for a game asset, so
+    // it answers "which file did the engine actually read" without an LD_PRELOAD.
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static OPEN_TRACE: AtomicU32 = AtomicU32::new(0);
+        if OPEN_TRACE.fetch_add(1, Ordering::Relaxed) < 400 {
+            let asked = String::from_utf8_lossy(name.to_bytes());
+            match &resolved {
+                Some(path) => rudroid_common::diagnostic!(
+                    "[AAsset] open {asked} -> {}",
+                    String::from_utf8_lossy(path.to_bytes())
+                ),
+                None => rudroid_common::diagnostic!("[AAsset] open {asked} -> MISS"),
+            }
+        }
+    }
+    let Some(path) = resolved else {
         return std::ptr::null_mut();
     };
     let Ok(file) = File::open(std::path::Path::new(std::ffi::OsStr::from_bytes(
@@ -143,9 +160,20 @@ unsafe extern "C" fn read(asset: *mut c_void, output: *mut c_void, count: usize)
         }
         // SAFETY: output holds count bytes, size<=count and i32::MAX; the slice lasts only for the read.
         let bytes = unsafe { std::slice::from_raw_parts_mut(output.cast::<u8>(), size) };
+        let start = a.position;
         match a.file.read_at(bytes, a.position) {
             Ok(n) => {
                 a.position += n as u64;
+                {
+                    use std::sync::atomic::{AtomicU32, Ordering};
+                    static READ_TRACE: AtomicU32 = AtomicU32::new(0);
+                    if READ_TRACE.fetch_add(1, Ordering::Relaxed) < 300 {
+                        rudroid_common::diagnostic!(
+                            "[AAsset] read off={start} want={size} got={n} len={}",
+                            a.length
+                        );
+                    }
+                }
                 n as i32
             }
             Err(_) => -1,
@@ -179,9 +207,22 @@ unsafe extern "C" fn buffer(asset: *mut c_void) -> *const c_void {
         if a.mapping.is_none() {
             a.mapping = Mapping::open(&a.file, a.length);
         }
-        a.mapping
+        let out = a
+            .mapping
             .as_ref()
-            .map_or(std::ptr::null(), |m| m.address as *const c_void)
+            .map_or(std::ptr::null(), |m| m.address as *const c_void);
+        {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static BUF_TRACE: AtomicU32 = AtomicU32::new(0);
+            if BUF_TRACE.fetch_add(1, Ordering::Relaxed) < 60 {
+                rudroid_common::diagnostic!(
+                    "[AAsset] getBuffer len={} mapped={}",
+                    a.length,
+                    !out.is_null()
+                );
+            }
+        }
+        out
     })
     .unwrap_or(std::ptr::null())
 }
@@ -197,6 +238,16 @@ unsafe extern "C" fn descriptor(asset: *mut c_void, start: *mut i64, size: *mut 
             unsafe {
                 *start = 0;
                 *size = a.length as i64;
+            }
+            {
+                use std::sync::atomic::{AtomicU32, Ordering};
+                static FD_TRACE: AtomicU32 = AtomicU32::new(0);
+                if FD_TRACE.fetch_add(1, Ordering::Relaxed) < 60 {
+                    rudroid_common::diagnostic!(
+                        "[AAsset] openFileDescriptor len={} fd handed out",
+                        a.length
+                    );
+                }
             }
             file.into_raw_fd()
         }
