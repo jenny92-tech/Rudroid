@@ -2,6 +2,8 @@
 
 This independent Python and native project supplies the compatibility runtime for Launcher Pack’s Je-Wine. The public port identifier is `wine-loongos`. The assembled shell, SDL menu and separate game adapters live in Launcher Pack. The production layout remains `roms/windows/.winecellar`, with a Ports bridge, a separate data directory per title and private prefixes.
 
+The private ext4 receipt binds each verified archive to its extracted file digests, modes and exact symlink targets. Startup checks inode stamps and hashes changed files. Installation and repair verify content before reusing a component and before publishing a staged tree. Missing member evidence requires the verified component archive again. Keep the offline package available for repair. Player prefixes live outside the replaceable releases.
+
 ## Build from the Rudroid checkout
 
 Python 3.10+ is required for host tools. Run from this directory:
