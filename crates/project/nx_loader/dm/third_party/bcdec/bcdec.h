@@ -199,7 +199,11 @@ static void bcdec__color_block(const void* compressedBlock, void* decompressedBl
     for (i = 0; i < 4; ++i) {
         for (j = 0; j < 4; ++j) {
             idx = colorIndices & 0x03;
-            ((unsigned int*)dstColors)[j] = refColors[idx];
+            /* Byte-pitched subregions can start at any alignment. */
+            dstColors[j * 4 + 0] = (unsigned char)refColors[idx];
+            dstColors[j * 4 + 1] = (unsigned char)(refColors[idx] >> 8);
+            dstColors[j * 4 + 2] = (unsigned char)(refColors[idx] >> 16);
+            dstColors[j * 4 + 3] = (unsigned char)(refColors[idx] >> 24);
             colorIndices >>= 2;
         }
 
@@ -466,7 +470,10 @@ BCDECDEF void bcdec_bc5_float(const void* compressedBlock, void* decompressedBlo
 
 /* http://graphics.stanford.edu/~seander/bithacks.html#VariableSignExtend */
 static int bcdec__extend_sign(int val, int bits) {
-    return (val << (32 - bits)) >> (32 - bits);
+    /* BC6H endpoints are at most 16 bits. Flip the sign bit then subtract
+       its weight, without shifting a signed value into the sign bit. */
+    const int sign = 1 << (bits - 1);
+    return (val ^ sign) - sign;
 }
 
 static int bcdec__transform_inverse(int val, int a0, int bits, int isSigned) {
@@ -562,7 +569,7 @@ static float bcdec__half_to_float_quick(unsigned short half) {
         o.f -= magic.f;                                     /* renormalize */
     }
 
-    o.u |= (half & 0x8000) << 16;                           /* sign bit */
+    o.u |= (half & 0x8000u) << 16;                           /* sign bit */
     return o.f;
 }
 
@@ -1252,7 +1259,9 @@ BCDECDEF void bcdec_bc7(const void* compressedBlock, void* decompressedBlock, in
     bcdec__bitstream_t bstream;
     int mode, partition, numPartitions, numEndpoints, i, j, k, rotation, partitionSet;
     int indexSelectionBit, indexBits, indexBits2, index, index2;
-    int endpoints[6][4];
+    /* BC7 modes 0..3 omit alpha but P-bit expansion visits all channels
+       before the implicit opaque alpha is assigned. */
+    int endpoints[6][4] = {{0}};
     char indices[4][4];
     int r, g, b, a;
     int* weights, * weights2;

@@ -89,8 +89,74 @@ static void decode_channel_semantics(void) {
         CHECK(colors[2 * i] == 0x81 && colors[2 * i + 1] == 0xc0);
 }
 
+static void decode_bptc_modes(void) {
+    /* Mode 11 stores absolute RGB endpoints. All selectors are zero.
+     * Endpoint 0 has the ten-bit values 512, 511, 1023: the signed path
+     * sees -512, +511, -1. Check the half bits, not another decoder call. */
+    const uint8_t mode11[16] = {0x03, 0xc0, 0xff, 0xfe, 0x07};
+    const uint16_t expected[][4] = {
+        {0xfbff, 0x7bff, 0x805d, 0x3c00}, {0x3e0f, 0x3df0, 0x7bff, 0x3c00},
+    };
+    const uint8_t bc6_modes[] = {0,1,2,6,10,14,18,22,26,30,3,7,11,15,19,23,27,31};
+    for (unsigned sign = 0; sign < 2; ++sign) {
+        uint16_t out[16 * 4];
+        CHECK(!nvn_bc_decode(0x4f + sign, mode11, 16, 4, 4, (uint8_t *)out, 32));
+        for (unsigned i = 0; i < 16; ++i)
+            CHECK(!memcmp(out + i * 4, expected[sign], 8));
+        /* Includes the four reserved encodings. A zero RGB result still
+         * needs an opaque alpha when expanded to the RGBA16F carrier. */
+        for (unsigned m = 0; m < sizeof(bc6_modes); ++m) {
+            uint8_t input[16] = {bc6_modes[m]};
+            CHECK(!nvn_bc_decode(0x4f + sign, input, 16, 4, 4, (uint8_t *)out, 32));
+            for (unsigned i = 0; i < 64; ++i)
+                CHECK(out[i] == (i % 4 == 3 ? 0x3c00 : 0));
+        }
+    }
+    for (unsigned mode = 0; mode <= 8; ++mode) {
+        /* Modes 0..3 omit alpha. Invalid mode (all zeros) is transparent. */
+        uint8_t input[16] = {(uint8_t)(1u << mode)}, out[64];
+        for (unsigned f = 0x4d; f <= 0x4e; ++f) {
+            memset(out, 0x5a, sizeof(out));
+            CHECK(!nvn_bc_decode(f, input, 16, 4, 4, out, 16));
+            for (unsigned i = 0; i < 64; ++i)
+                CHECK(out[i] == (i % 4 == 3 && mode < 4 ? 255 : 0));
+        }
+    }
+}
+
+static void decode_byte_pitches(void) {
+    /* A subregion need not begin on a uint32_t boundary. Padding bytes
+     * belong to the caller, including those beside the final partial block. */
+    for (unsigned f = 0x41; f <= 0x50; ++f) {
+        uint32_t pf;
+        int pixel;
+        CHECK(nvn_bc_unpacked(f, &pf, &pixel));
+        size_t row = 2 * bpb(f), stride = 7 * pixel;
+        uint8_t packed[64], src[70], tight[7 * 5 * 8], dst[5 * 57 + 2], want[sizeof(dst)];
+        for (size_t i = 0; i < 2 * row; ++i) packed[i] = byte();
+        memset(dst, 0x5c, sizeof(dst));
+        memcpy(want, dst, sizeof(dst));
+        for (unsigned y = 0; y < 2; ++y) memcpy(src + 1 + y * (row + 1), packed + y * row, row);
+        CHECK(!nvn_bc_decode(f, packed, row, 7, 5, tight, stride));
+        for (unsigned y = 0; y < 5; ++y) memcpy(want + 1 + y * (stride + 1), tight + y * stride, stride);
+        CHECK(!nvn_bc_decode(f, src + 1, row + 1, 7, 5, dst + 1, stride + 1));
+        CHECK(!memcmp(want, dst, sizeof(dst)));
+        CHECK(nvn_bc_decode(f, packed, row - 1, 7, 5, dst, stride));
+        CHECK(nvn_bc_decode(f, packed, row, 7, 5, dst, stride - 1));
+        CHECK(nvn_bc_decode(f, packed, SIZE_MAX, 7, 5, dst, stride));
+        CHECK(nvn_bc_decode(f, packed, row, 7, 5, dst, SIZE_MAX));
+        CHECK(nvn_bc_decode(f, packed, row, 0, 5, dst, stride));
+        CHECK(nvn_bc_decode(f, packed, row, 7, 0, dst, stride));
+        CHECK(nvn_bc_decode(f, NULL, row, 7, 5, dst, stride));
+        CHECK(nvn_bc_decode(f, packed, row, 7, 5, NULL, stride));
+        CHECK(!memcmp(want, dst, sizeof(dst)));
+    }
+}
+
 int main(void){
     decode_channel_semantics();
+    decode_bptc_modes();
+    decode_byte_pitches();
     const unsigned sizes[][3]={{1,1,1},{3,2,3},{7,5,1},{17,13,6},{64,32,2},{256,256,1}};
     for(unsigned fmt=0x41;fmt<=0x50;fmt++)for(unsigned i=0;i<sizeof sizes/sizeof sizes[0];i++)for(unsigned p=0;p<4;p++)
         decoded_case(fmt,sizes[i][0],sizes[i][1],sizes[i][2],p);

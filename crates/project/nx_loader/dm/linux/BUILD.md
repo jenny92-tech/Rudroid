@@ -38,6 +38,31 @@ python3 -m venv .scratch/checks/python
 
 Optional ARM64 instruction-emulation cases skip when Unicorn is unavailable. They use synthetic instructions and do not require game files.
 
+### BC texture regressions
+
+Test discovery runs [the CPU regression](tests/test_compressed_update.py) with a local C compiler and UBSan.
+For an additional AddressSanitizer pass from `dm/linux`, use a temporary output directory. The CPU fixture covers
+all 16 formats, short and padded pitches, edge blocks, sparse updates, BC6H
+half-float endpoints and every BC7 mode. Check both defaults for plain char.
+
+```sh
+out=$(mktemp -d)
+for sign in signed unsigned; do
+    cc -std=gnu11 -O1 -g -f"$sign"-char -fsanitize=address,undefined -fno-sanitize-recover=all \
+        tests/compressed_update.c ../gfx/tex/nvn_bcdec.c -lm -o "$out/compressed-update"
+    "$out/compressed-update" || exit 1
+done
+```
+
+On a Linux host with SDL2, zlib and Vulkan headers, run
+`make check-native-bc OUT="$out" CPPFLAGS="-I$D2R_VULKAN_HEADERS"`.
+This uses synthetic dispatch for the production 94012 NVN selection and
+tests each required feature, extent, mip and sample limit. The separate
+[process-private ICD tests](../../../../capability/linux/vulkan_bc/README.md)
+exercise the vendor side. GPU sampling and presentation need device probes.
+
+### Memory fixtures
+
 The native CPU fixtures `anonymous-physical-memory-probe`, `file-backed-physical-memory-probe`
 and `linux-heap-reclaim-probe` exercise production memory SVCs with synthetic pages.
 They check query boundaries, permissions, overlapping requests, rollback and actual

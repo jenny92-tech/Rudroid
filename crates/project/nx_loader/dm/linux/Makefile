@@ -70,8 +70,18 @@ $(OUT)/snapshot-store-probe: tests/snapshot_store.c snapshot_store.c snapshot_st
 $(OUT)/snapshot-codec-probe: tests/snapshot_codec.c ../gfx/nvn/nvn_vk_snapshot.h | $(OUT)
 	$(CC) $(CFLAGS) -o "$@" "$<" -lz
 
-$(OUT)/compressed-update-probe: tests/compressed_update.c ../gfx/nvn/nvn_compressed_update.h ../gfx/tex/nvn_bcdec.c ../gfx/tex/nvn_bcdec.h | $(OUT)
+$(OUT)/compressed-update-probe: tests/compressed_update.c ../gfx/nvn/nvn_compressed_update.h ../gfx/tex/nvn_bcdec.c ../gfx/tex/nvn_bcdec.h ../third_party/bcdec/bcdec.h | $(OUT)
 	$(CC) $(CFLAGS) -o "$@" tests/compressed_update.c ../gfx/tex/nvn_bcdec.c -lm
+
+# Linux host only. Dead-section elimination keeps the real NVN format
+# selection and fake Vulkan dispatch without linking a GPU or guest runtime.
+HOSTCC ?= cc
+.PHONY: check-native-bc
+check-native-bc: | $(OUT)
+	$(HOSTCC) $(CPPFLAGS) $(HOSTCFLAGS) -O2 -std=gnu11 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-D_GNU_SOURCE -DDM_LINUX_HOST -DDM_LINUX_GFX -DDM_LINUX_GAME_94012 -DDM_LINUX_D2R -DTARGET_OS_IPHONE=0 \
+		-I../host -I../android -I../gfx/nvn -I../gfx/nvn/include tests/native_bc_host.c -lm -lz -ldl -pthread -o "$(OUT)/native-bc-host"
+	"$(OUT)/native-bc-host"
 
 $(OUT)/texture-lifetime-host-probe: tests/texture_lifetime_host.c ../gfx/nvn/nvn_vk_texture_lifetime.inc ../gfx/nvn/nvn_vk_texture_forget.inc ../gfx/nvn/nvn_vk_texture_lifetime.h | $(OUT)
 	$(CC) $(CFLAGS) -Wno-misleading-indentation -DDM_LINUX_HOST -o "$@" "$<" -pthread
