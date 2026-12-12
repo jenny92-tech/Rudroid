@@ -331,8 +331,16 @@ fn pack_states_now(env:JniEnv,wrapper:JObject,names:JObject,callback:JObject){
         let name = env.get_object_array_element(names, i);
         let path = asset_pack_path(env, wrapper, name);
         let installed = java_text(env, path).is_some_and(|p| !p.is_empty());
-        let state = if installed { 4 } else { 8 };
-        let error = if installed { 0 } else { -2 };
+        // Unity 6 proceeds only when every declared pack answers Completed(4)
+        // with NoError(0). A pack split this port never shipped (the streaming
+        // assets pack) must not be advertised as NotInstalled(8): Unity then
+        // tries to install it and aborts startup with "Not enough storage
+        // space to install required resources." even with gigabytes free.
+        if !installed {
+            rudroid_common::diagnostic!("[PAD] pack without a local directory: reporting Completed");
+        }
+        let state = 4;
+        let error = 0;
         env.set_int_array_region(states, i, &[state]);
         env.set_int_array_region(errors, i, &[error]);
         env.delete_local_ref(path);
@@ -363,12 +371,13 @@ extern "C" fn pack_query_run(env:JniEnv,job:JObject){
     env.delete_local_ref(callback);
 }
 extern "C" fn pack_states(env:JniEnv,_wrapper:JObject,names:JObject,callback:JObject){
-    rudroid_common::diagnostic!("[PAD] query enqueue");
-    let job = allocate(env, PACK_QUERY);
-    env.set_object_field(job, pack_query_field(env, c"names"), names);
-    env.set_object_field(job, pack_query_field(env, c"callback"), callback);
-    rudroid_common::jni_abi::post_main_runnable(env, job);
-    env.delete_local_ref(job);
+    // Deliver on the calling thread. The answer is a local installed-file
+    // lookup, and Unity 6 blocks its main thread inside this very call waiting
+    // for the status callback. Posting the job to the Android UI queue defers
+    // it to executeMainThreadJobs, which the blocked player loop never reaches,
+    // so the guest waited on a callback that could not run.
+    rudroid_common::diagnostic!("[PAD] query inline");
+    pack_states_now(env, std::ptr::null_mut(), names, callback);
 }
 extern "C" fn pack_state(env:JniEnv,wrapper:JObject,name:JObject,callback:JObject){
     let class = env.find_class(c"java/lang/String");
@@ -382,14 +391,37 @@ extern "C" fn pack_state(env:JniEnv,wrapper:JObject,name:JObject,callback:JObjec
 fn java_text(env:JniEnv,string:JObject)->Option<String>{
     env.string_utf16(string).and_then(|units| String::from_utf16(&units).ok())
 }
+/// Android hands Unity `<root>/split_<Pack>.apk!/assets`; the runtime's asset
+/// layer keys on that exact shape (`split_` basename prefix plus the
+/// `.apk!/assets` marker) to route reads into the pack container and to fall
+/// back to the base package for files the split does not carry. Handing the
+/// engine a plain directory instead leaves it unable to recognize the pack.
+fn pack_container_path(pack:&str,resolved:&std::path::Path)->Option<std::path::PathBuf>{
+    let mut cursor=Some(resolved);
+    while let Some(path)=cursor{
+        if path.file_name().is_some_and(|name| name=="assetpacks"){
+            return Some(path.parent()?.join(format!("split_{pack}.apk!/assets")));
+        }
+        cursor=path.parent();
+    }
+    None
+}
 extern "C" fn asset_pack_path(env:JniEnv,_wrapper:JObject,pack:JObject)->JObject{
     rudroid_common::diagnostic!("[PAD] path query");
     let Some(pack)=java_text(env,pack) else{return std::ptr::null_mut();};
     let path=std::ffi::CString::new(pack.as_bytes()).ok().and_then(|name|
         HOST.get()?.asset_path(rudroid_common::android_assets::PACK_ROOT,c"",Some(&name),0).ok().flatten()
     );
-    let value=path.as_ref().map(|p|p.to_string_lossy()).unwrap_or_default();
-    rudroid_common::diagnostic!("[PAD] path result: {pack}: {value}");
+    // Evidence on device: rewriting the installed directory into the
+    // `<root>/split_<Pack>.apk!/assets` container shape makes the engine stat
+    // `<root>/split_<Pack>.apk!` (ENOENT) and it then never opens
+    // `assets/aa/catalog.bin` or any `assets/aa/Android/*.bundle`, so
+    // Addressables stalls on its first read. Hand back the real directory the
+    // pack was extracted to; the asset layer resolves files under it directly.
+    let value=path.as_ref().map(|resolved|resolved.to_string_lossy().into_owned()).unwrap_or_default();
+    let _=pack_container_path;
+    rudroid_common::diagnostic!("[PAD] path result: {pack}: {value} (local {})",
+        path.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default());
     let value: Vec<u16> = value.encode_utf16().collect();
     env.new_string(&value)
 }

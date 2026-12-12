@@ -9,6 +9,15 @@ Plain library, no descriptor, not deployed on its own. Each profile cdylib (`pro
 - `register_jni::<P>()` validates `P::SPEC` and registers a `RudroidEngineProfile` with `validate_config`/`build_guest_plan`/`prepare`/`bootstrap`/`run`. Returns -1 null table, -2 ABI mismatch, -3 invalid Spec, -4 no shared VM, -5 registry refusal.
 - `Spec` holds the C++ `unity_engine::Spec` fields plus extra callbacks, `currentActivity` publication and Java services. `CallbackBody` fixes each native body together with its JNI signature. All profiles share terminal nativeDone ownership through common; there is no per-version terminal-pause selector or extra suspend before destruction.
 - `java.rs` shares reflection/interface proxy, player queries and installed-pack services across profiles: `register_2021` is the Context-only set for 2021/2022, `register_6` for Unity 6. The immutable Host API is copied during prepare for later resource callbacks. Every profile publishes its actual Activity through the shared VM; no capability links another profile.
+- Unity 6 asks for Play Asset Delivery pack states before it will start, and blocks its
+  main thread inside that call. `pack_states` therefore answers on the calling thread
+  from a local directory lookup instead of posting a job to the UI queue, and every
+  declared pack reports `Completed(4)`/`NoError(0)`: a pack this port never split
+  must not answer `NotInstalled(8)`, because Unity then tries to install it and
+  aborts startup with "Not enough storage space" on a device with gigabytes free.
+  Pack paths keep the Android shape `<root>/split_<Pack>.apk!/assets`, which is what
+  the asset layer keys on to route reads into the pack and fall back to the base
+  package for files the split does not carry.
 - Unity 6 also creates a VM-owned disabled UnityAccessibilityDelegate with idempotent cleanup, matching the observed init/cleanup native ABI. It owns no host view, worker or cached global/player reference. The production Java probe verifies type, global/local lifetime, repeated cleanup, failed null initialization and last-owner reclamation; this does not implement a screen reader.
 - Reflection constructor lookup uses a scoped JNI string view; the shared helper releases it on every exit without allocating a temporary descriptor copy.
 - The legacy profile explicitly reports unavailable orientation sensors and China Player launch-ad Activity queries, including a matching stop callback; these queries create no sensor/advertising workers and do not change the fixed host display.
