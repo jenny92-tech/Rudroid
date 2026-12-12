@@ -395,21 +395,10 @@ pub extern "C" fn identity_hash(_env: *mut c_void, _class: *mut c_void, object: 
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     target.hash(&mut hash); let hash = hash.finish(); (hash ^ (hash >> 32)) as i32
 }
-/// 记录 guest 通过 ReflectionHelper 解析的每个 Java 方法，用于定位“卡在哪个回调”。
-fn trace_java_call(name: &str, signature: &str) {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static LINES: AtomicU32 = AtomicU32::new(0);
-    if !rudroid_common::logging::diagnostics_enabled() { return; }
-    if std::env::var_os("RUDROID_DIAGNOSTIC_JNI_CALL").is_some_and(|v| v == "0") { return; }
-    if LINES.fetch_add(1, Ordering::Relaxed) >= 1200 { return; }
-    rudroid_common::diagnostic!("[JVMCALL] {name}{signature}");
-}
-
 pub extern "C" fn lookup_reflected_method(env: *mut c_void, _registry: *mut c_void, class: *mut c_void, name: *mut c_void, signature: *mut c_void, is_static: u8) -> *mut c_void {
     let Some(s) = session() else { return std::ptr::null_mut(); };
     if s.blocked_by_pending("reflectMethod") { return std::ptr::null_mut(); }
     let Some((name, signature)) = reflection_strings(s, name, signature) else { return std::ptr::null_mut(); };
-    trace_java_call(&name, &signature);
     let Some(id) = s.reflected_method_id(class, &name, &signature) else { return std::ptr::null_mut(); };
     to_reflected_method(env, class, id, is_static)
 }

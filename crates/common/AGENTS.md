@@ -54,7 +54,7 @@ Package `rudroid-common`, a plain library with no descriptor, never deployed; th
 | Manifest | `Cargo.toml` | Plain library `rudroid-common`; only dependency `libc` |
 | Kit build id | `build.rs`, `kit_hash.rs` | Workspace hash injected as `RUDROID_RUNTIME_BUILD_ID` |
 | Crate root | `src/lib.rs` | Module list and common re-exports |
-| ARM64 detour | `src/arm64_detour.rs` | Inline detours, non-replacing trampolines, typed originals, checked quiescent image patches, whole-patch rollback, I-cache flush and entry-thunk (PLT-like `ldr`/`br`) unlinking before the real entry is patched |
+| ARM64 detour | `src/arm64_detour.rs` | Inline detours, non-replacing trampolines, typed originals, checked quiescent image patches, whole-patch rollback and I-cache flush |
 | Host PGO | `src/pgo.rs` | Conditional per-image LLVM counter write and non-production collector export; no guest buffers, worker or frame hook |
 | Build id | `src/build_id.rs` | Compiled and active kit id, same-build check |
 | Logging policy | `src/logging.rs`, `tests/unit/logging.rs` | Explicit cached diagnostics, lazy formatting, error tags and per-image Release/Debug exports |

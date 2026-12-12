@@ -303,46 +303,6 @@ impl AssetResolver {
                 .map(Some)
                 .ok_or(AssetError::Missing);
         }
-        // A pack directory handed out by asset_pack_path() is where Unity 6
-        // looks for everything it believes the pack carries. A split pack can
-        // legitimately omit files that only ship in base (builtin resources,
-        // loose metadata), and Unity does not fall back on its own: it stops at
-        // the first ENOENT under the pack root. Re-target those misses at the
-        // base tree, which is the same precedence resolve(MERGED) already uses.
-        if !native.exists() {
-            for (_, root) in &self.packs {
-                let prefix = root.as_os_str().as_bytes();
-                let Some(rest) = bytes.strip_prefix(prefix) else {
-                    continue;
-                };
-                let rest = rest.strip_prefix(b"/").unwrap_or(rest);
-                let rel = match relative(rest, false) {
-                    Ok(rel) => rel,
-                    Err(_) => continue,
-                };
-                for base in self.base_roots() {
-                    let candidate = base.join(&rel);
-                    if candidate.exists() {
-                        crate::diagnostic!(
-                            "[Assets] pack miss redirected to base: {}",
-                            String::from_utf8_lossy(rest)
-                        );
-                        return Ok(Some(candidate));
-                    }
-                }
-            }
-        }
-        // NDK callers may hand us a bare archive-relative name such as
-        // bin/Data/data.unity3d; it is not a native path, so resolve it through
-        // the same base-then-pack order as AAssetManager_open.
-        if !bytes.starts_with(b"/") && !native.exists() {
-            if let Ok(rel) = relative(bytes, false) {
-                return self
-                    .resolve(&rel, MERGED, None)?
-                    .map(Some)
-                    .ok_or(AssetError::Missing);
-            }
-        }
         Ok(None)
     }
     /// Path replies are single C strings; directory replies are sorted C strings followed by an empty terminator.

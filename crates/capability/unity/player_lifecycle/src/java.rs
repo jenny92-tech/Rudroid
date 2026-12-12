@@ -302,11 +302,13 @@ extern "C" fn discard_listener(_env:JniEnv,_object:JObject,_listener:JObject){}
 // bookkeeping has nothing to remove here, matching the reference host.
 extern "C" fn retain_local_pack(_env:JniEnv,_object:JObject,_pack:JObject){}
 
+const CORE_PACK_CALLBACK: &CStr = c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks";
+
 // Unity's own status listener forwards one native result per pack. This is
 // an installed-file query; it neither grants DLC ownership nor downloads data.
 extern "C" fn core_pack_status(env:JniEnv,callback:JObject,_bytes:i64,names:JObject,states:JObject,errors:JObject){
     rudroid_common::diagnostic!("[PAD] core status delivery");
-    let class = env.find_class(c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks");
+    let class = env.find_class(CORE_PACK_CALLBACK);
     let method = env.method(class, c"nativeStatusQueryResult", c"(Ljava/lang/String;II)V");
     let count = env.get_array_length(names).min(env.get_array_length(states)).min(env.get_array_length(errors));
     for i in 0..count {
@@ -331,16 +333,8 @@ fn pack_states_now(env:JniEnv,wrapper:JObject,names:JObject,callback:JObject){
         let name = env.get_object_array_element(names, i);
         let path = asset_pack_path(env, wrapper, name);
         let installed = java_text(env, path).is_some_and(|p| !p.is_empty());
-        // Unity 6 proceeds only when every declared pack answers Completed(4)
-        // with NoError(0). A pack split this port never shipped (the streaming
-        // assets pack) must not be advertised as NotInstalled(8): Unity then
-        // tries to install it and aborts startup with "Not enough storage
-        // space to install required resources." even with gigabytes free.
-        if !installed {
-            rudroid_common::diagnostic!("[PAD] pack without a local directory: reporting Completed");
-        }
-        let state = 4;
-        let error = 0;
+        let state = if installed { 4 } else { 8 };
+        let error = if installed { 0 } else { -2 };
         env.set_int_array_region(states, i, &[state]);
         env.set_int_array_region(errors, i, &[error]);
         env.delete_local_ref(path);
@@ -370,19 +364,30 @@ extern "C" fn pack_query_run(env:JniEnv,job:JObject){
     env.delete_local_ref(names);
     env.delete_local_ref(callback);
 }
-extern "C" fn pack_states(env:JniEnv,_wrapper:JObject,names:JObject,callback:JObject){
-    // Deliver on the calling thread. The answer is a local installed-file
-    // lookup, and Unity 6 blocks its main thread inside this very call waiting
-    // for the status callback. Posting the job to the Android UI queue defers
-    // it to executeMainThreadJobs, which the blocked player loop never reaches,
-    // so the guest waited on a callback that could not run.
-    rudroid_common::diagnostic!("[PAD] query inline");
-    pack_states_now(env, std::ptr::null_mut(), names, callback);
+extern "C" fn pack_states<const UNITY6: bool>(env:JniEnv,wrapper:JObject,names:JObject,callback:JObject){
+    // Unity 6 can wait for its core pack results before returning to the
+    // player loop that drains UI jobs. Only this local, immutable lookup can
+    // complete inline. Keep managed proxy listeners on the main Looper.
+    if UNITY6 && !callback.is_null() {
+        let core = env.find_class(CORE_PACK_CALLBACK);
+        let startup = env.is_instance_of(callback, core);
+        env.delete_local_ref(core);
+        if startup {
+            rudroid_common::diagnostic!("[PAD] core query inline");
+            return pack_states_now(env, wrapper, names, callback);
+        }
+    }
+    rudroid_common::diagnostic!("[PAD] query enqueue");
+    let job = allocate(env, PACK_QUERY);
+    env.set_object_field(job, pack_query_field(env, c"names"), names);
+    env.set_object_field(job, pack_query_field(env, c"callback"), callback);
+    rudroid_common::jni_abi::post_main_runnable(env, job);
+    env.delete_local_ref(job);
 }
-extern "C" fn pack_state(env:JniEnv,wrapper:JObject,name:JObject,callback:JObject){
+extern "C" fn pack_state<const UNITY6: bool>(env:JniEnv,wrapper:JObject,name:JObject,callback:JObject){
     let class = env.find_class(c"java/lang/String");
     let names = env.new_object_array(1, class, name);
-    pack_states(env, wrapper, names, callback);
+    pack_states::<UNITY6>(env, wrapper, names, callback);
     env.delete_local_ref(names);
     env.delete_local_ref(class);
 }
@@ -391,37 +396,14 @@ extern "C" fn pack_state(env:JniEnv,wrapper:JObject,name:JObject,callback:JObjec
 fn java_text(env:JniEnv,string:JObject)->Option<String>{
     env.string_utf16(string).and_then(|units| String::from_utf16(&units).ok())
 }
-/// Android hands Unity `<root>/split_<Pack>.apk!/assets`; the runtime's asset
-/// layer keys on that exact shape (`split_` basename prefix plus the
-/// `.apk!/assets` marker) to route reads into the pack container and to fall
-/// back to the base package for files the split does not carry. Handing the
-/// engine a plain directory instead leaves it unable to recognize the pack.
-fn pack_container_path(pack:&str,resolved:&std::path::Path)->Option<std::path::PathBuf>{
-    let mut cursor=Some(resolved);
-    while let Some(path)=cursor{
-        if path.file_name().is_some_and(|name| name=="assetpacks"){
-            return Some(path.parent()?.join(format!("split_{pack}.apk!/assets")));
-        }
-        cursor=path.parent();
-    }
-    None
-}
 extern "C" fn asset_pack_path(env:JniEnv,_wrapper:JObject,pack:JObject)->JObject{
     rudroid_common::diagnostic!("[PAD] path query");
     let Some(pack)=java_text(env,pack) else{return std::ptr::null_mut();};
     let path=std::ffi::CString::new(pack.as_bytes()).ok().and_then(|name|
         HOST.get()?.asset_path(rudroid_common::android_assets::PACK_ROOT,c"",Some(&name),0).ok().flatten()
     );
-    // Evidence on device: rewriting the installed directory into the
-    // `<root>/split_<Pack>.apk!/assets` container shape makes the engine stat
-    // `<root>/split_<Pack>.apk!` (ENOENT) and it then never opens
-    // `assets/aa/catalog.bin` or any `assets/aa/Android/*.bundle`, so
-    // Addressables stalls on its first read. Hand back the real directory the
-    // pack was extracted to; the asset layer resolves files under it directly.
-    let value=path.as_ref().map(|resolved|resolved.to_string_lossy().into_owned()).unwrap_or_default();
-    let _=pack_container_path;
-    rudroid_common::diagnostic!("[PAD] path result: {pack}: {value} (local {})",
-        path.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default());
+    let value=path.as_ref().map(|p|p.to_string_lossy()).unwrap_or_default();
+    rudroid_common::diagnostic!("[PAD] path result: {pack}: {value}");
     let value: Vec<u16> = value.encode_utf16().collect();
     env.new_string(&value)
 }
@@ -461,7 +443,7 @@ pub fn register_6(env:JniEnv,api:&rudroid_common::host_api::HostApiV0)->i32 {reg
 pub fn register_2021(env:JniEnv,api:&rudroid_common::host_api::HostApiV0)->i32 {register(env,api,true)}
 fn register(env: JniEnv,api:&rudroid_common::host_api::HostApiV0,legacy:bool) -> i32 {
     let _=HOST.set(*api);
-    if rudroid_common::jni_abi::declare_superclass(env,c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks",c"com/unity3d/player/IAssetPackManagerStatusQueryCallback")!=0{return -1;}
+    if rudroid_common::jni_abi::declare_superclass(env,CORE_PACK_CALLBACK,c"com/unity3d/player/IAssetPackManagerStatusQueryCallback")!=0{return -1;}
     if rudroid_common::jni_abi::declare_superclass(env,PACK_QUERY,c"java/lang/Runnable")!=0{return -1;}
     for name in [c"names",c"callback"]{if declare_field(env,PACK_QUERY,name,c"Ljava/lang/Object;",false)!=0{return -1;}}
     if rudroid_common::jni_abi::declare_superclass(env,PROXY,c"org/rudroid/runtime/JavaProxy")!=0{return -1;}
@@ -515,7 +497,7 @@ fn natives(legacy:bool) -> Vec<(&'static CStr, Vec<Native>)> {
         (c"com/unity3d/player/ReflectionHelper",vec![Native::new0(c"endUnityLaunch",c"()V",empty),Native::new2(c"getConstructorID",c"(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Constructor;",constructor),Native::new4(c"getMethodID",c"(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Method;",reflected_method),Native::new4(c"getFieldID",c"(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Field;",reflected_field),Native::new1(c"getFieldSignature",c"(Ljava/lang/reflect/Field;)Ljava/lang/String;",field_signature),Native::new3(c"newProxyInstance",c"(Lcom/unity3d/player/UnityPlayer;JLjava/lang/Class;)Ljava/lang/Object;",reflection_proxy),Native::new3(c"newProxyInstance",c"(Lcom/unity3d/player/UnityPlayer;J[Ljava/lang/Class;)Ljava/lang/Object;",reflection_proxy_array),Native::new2(c"createInvocationError",c"(JZ)Ljava/lang/Object;",invocation_error)]),
         (c"java/lang/Runnable",vec![Native::new0(c"run",c"()V",empty)]),
         (PROXY,vec![Native::new0(c"run",c"()V",proxy_run),Native::new1(c"handleMessage",c"(Landroid/os/Message;)Z",proxy_message),Native::new1(c"doFrame",c"(J)V",proxy_frame)]),
-        (c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks",vec![Native::new0(c"<init>",c"()V",empty),Native::new4(c"onStatusResult",c"(J[Ljava/lang/String;[I[I)V",core_pack_status)]),
+        (CORE_PACK_CALLBACK,vec![Native::new0(c"<init>",c"()V",empty),Native::new4(c"onStatusResult",c"(J[Ljava/lang/String;[I[I)V",core_pack_status)]),
         (c"com/unity3d/player/IAssetPackManagerStatusQueryCallback",vec![Native::new4(c"onStatusResult",c"(J[Ljava/lang/String;[I[I)V",core_pack_status)]),
         (c"com/unity3d/player/PlayAssetDeliveryUnityWrapper",vec![
             Native::new2(c"init",c"(Lcom/unity3d/player/UnityPlayer;Landroid/content/Context;)Lcom/unity3d/player/PlayAssetDeliveryUnityWrapper;",wrapper),
@@ -524,8 +506,10 @@ fn natives(legacy:bool) -> Vec<(&'static CStr, Vec<Native>)> {
             Native::new1(c"removeAssetPack",c"(Ljava/lang/String;)V",retain_local_pack),
             Native::new1(c"registerDownloadStatusListener",c"(Lcom/unity3d/player/IAssetPackManagerDownloadStatusCallback;)Ljava/lang/Object;",listener_token),
             Native::new1(c"unregisterDownloadStatusListener",c"(Ljava/lang/Object;)V",discard_listener),
-            Native::new2(c"getAssetPackState",c"(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V",pack_state),
-            Native::new2(c"getAssetPackStates",c"([Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V",pack_states),
+            Native::new2(c"getAssetPackState",c"(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V",
+                if legacy { pack_state::<false> } else { pack_state::<true> }),
+            Native::new2(c"getAssetPackStates",c"([Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V",
+                if legacy { pack_states::<false> } else { pack_states::<true> }),
             Native::new0(c"playCoreApiMissing",c"()Z",unavailable),
         ]),
     ];

@@ -9,7 +9,6 @@ use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, OnceLock};
 
 mod choreographer;
 mod collections;
-mod dialogs;
 mod input;
 mod intent_extras;
 mod intent_filter;

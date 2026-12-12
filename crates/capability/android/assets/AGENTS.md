@@ -27,4 +27,3 @@ managed-owner pointer is implemented. Production capabilities stay pinned.
 | Manifest | `Cargo.toml` | cdylib/rlib, common and native libc |
 | Plugin | `src/lib.rs` | Descriptor and validated service join |
 | Native boundary | `src/ffi.rs` | Typed asset APIs, opaque handles, File/maps and directory borrows |
-| Asset trace | `src/ffi.rs` | With diagnostics on, at most 400 opens, 300 reads, 60 buffers and 60 descriptors name the resolved path, offset and length; the resolved path is unchanged |

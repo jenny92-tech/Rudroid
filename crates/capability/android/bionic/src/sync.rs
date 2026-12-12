@@ -351,9 +351,6 @@ macro_rules! operation {
         unsafe extern "C" fn $name(guest: *mut c_void) -> c_int {
             match ensure(guest, Kind::$kind) {
                 Ok(p) => {
-                    if matches!(stringify!($native),"pthread_cond_signal"|"pthread_cond_broadcast") {
-                        super::cond_probe::signaled(stringify!($native), guest as usize, p as usize, 0);
-                    }
                     if !super::sync_observation::enabled()
                         || !matches!(stringify!($native),"pthread_cond_signal"|"pthread_cond_broadcast")
                     {return libc::$native(p.cast());}
@@ -498,19 +495,11 @@ unsafe extern "C" fn rudroid_bionic_cond_wait_at(
         Ok(p) => p,
         Err(e) => return e,
     };
-    super::cond_probe::entered("pthread_cond_wait", caller_ra, cond as usize, mutex as usize, c as usize);
-    if !super::sync_observation::enabled() {
-        let started = std::time::Instant::now();
-        let result = libc::pthread_cond_wait(c.cast(), m.cast());
-        super::cond_probe::note("pthread_cond_wait", caller_ra, started, result);
-        return result;
-    }
+    if !super::sync_observation::enabled() {return libc::pthread_cond_wait(c.cast(),m.cast());}
     let before=*libc::__errno_location();
     let ticket=super::sync_observation::begin("pthread_cond_wait",c as usize,m as usize,caller_ra);
     *libc::__errno_location()=before;
-    let started = std::time::Instant::now();
     let result=libc::pthread_cond_wait(c.cast(),m.cast());let after=*libc::__errno_location();
-    super::cond_probe::note("pthread_cond_wait", caller_ra, started, result);
     super::sync_observation::end(ticket,result);*libc::__errno_location()=after;result
 }
 unsafe extern "C" fn cond_timedwait(
@@ -541,18 +530,11 @@ unsafe extern "C" fn rudroid_bionic_cond_timedwait_at(
         Ok(p) => p,
         Err(e) => return e,
     };
-    if !super::sync_observation::enabled() {
-        let started = std::time::Instant::now();
-        let result = libc::pthread_cond_timedwait(c.cast(), m.cast(), deadline);
-        super::cond_probe::note("pthread_cond_timedwait", caller_ra, started, result);
-        return result;
-    }
+    if !super::sync_observation::enabled() {return libc::pthread_cond_timedwait(c.cast(),m.cast(),deadline);}
     let before=*libc::__errno_location();
     let ticket=super::sync_observation::begin("pthread_cond_timedwait",c as usize,m as usize,caller_ra);
     *libc::__errno_location()=before;
-    let started = std::time::Instant::now();
     let result=libc::pthread_cond_timedwait(c.cast(),m.cast(),deadline);let after=*libc::__errno_location();
-    super::cond_probe::note("pthread_cond_timedwait", caller_ra, started, result);
     super::sync_observation::end(ticket,result);*libc::__errno_location()=after;result
 }
 
@@ -646,11 +628,11 @@ symbol_provider! {
     b"pthread_cond_signal" => cond_signal as *const () as usize,
     b"pthread_cond_broadcast" => cond_broadcast as *const () as usize,
     b"pthread_cond_wait" => {
-        if super::sync_observation::enabled() || super::cond_probe::enabled() { rudroid_bionic_guest_cond_wait as *const () as usize }
+        if super::sync_observation::enabled() { rudroid_bionic_guest_cond_wait as *const () as usize }
         else { cond_wait as *const () as usize }
     },
     b"pthread_cond_timedwait" => {
-        if super::sync_observation::enabled() || super::cond_probe::enabled() { rudroid_bionic_guest_cond_timedwait as *const () as usize }
+        if super::sync_observation::enabled() { rudroid_bionic_guest_cond_timedwait as *const () as usize }
         else { cond_timedwait as *const () as usize }
     },
     b"pthread_rwlock_init" => rwlock_init as *const () as usize,

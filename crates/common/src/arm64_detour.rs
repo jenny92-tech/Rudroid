@@ -831,41 +831,6 @@ unsafe fn patch_words_with(
 /// executing any covered instruction until installation AND publication of
 /// the returned original address complete. Destination and mappings must
 /// remain callable for process life. Interior entry points are unsupported.
-/// il2cpp emits per-method resolution thunks shaped `ldr x17, #8 ; br x17`
-/// whose literal at `entry + 8` holds the real code address. A hook placed on
-/// such a thunk would have to relocate a PC-relative literal load, which this
-/// support set refuses; but redirecting the entry it forwards to is exactly
-/// equivalent, because every call through the thunk lands there. So resolve a
-/// bounded chain of thunks first and patch the real entry.
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-fn resolve_entry_thunk(mut target: usize) -> usize {
-    for _ in 0..8 {
-        if target % 4 != 0 {
-            break;
-        }
-        // SAFETY: entries arrive under the same ownership contract as install.
-        let (word0, word1) = unsafe {
-            ((target as *const u32).read_volatile(), (target as *const u32).add(1).read_volatile())
-        };
-        // ldr <Xt>, [pc, #8]
-        if (word0 & 0xFF00_0000) != 0x5800_0000 || ((word0 >> 5) & 0x7_FFFF) != 2 {
-            break;
-        }
-        let rt = word0 & 0x1F;
-        // br <Xt> with the same register the literal load filled.
-        if word1 != (0xD61F_0000 | (rt << 5)) {
-            break;
-        }
-        // SAFETY: the literal sits at entry + 8 inside the same mapped entry.
-        let next = unsafe { (target as *const u64).add(1).read_unaligned() } as usize;
-        if next == 0 || next == target || next % 4 != 0 {
-            break;
-        }
-        target = next;
-    }
-    target
-}
-
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 pub unsafe fn install_quiescent(target: usize, destination: usize) -> Result<usize, DetourError> {
     // SAFETY: the caller supplies the same complete-entry ownership/idle contract.
@@ -880,9 +845,6 @@ pub unsafe fn install_quiescent(target: usize, destination: usize) -> Result<usi
 /// until installation and original-address publication have completed.
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 pub unsafe fn install_quiescent_tracked(target: usize, destination: usize) -> Result<InstalledQuiescentDetour, DetourError> {
-    // SAFETY: the caller owns the entry it named; the thunk chain stays inside
-    // the same image and is only read here.
-    let target = resolve_entry_thunk(target);
     if target % 4 != 0 {
         return Err(DetourError::Unaligned(target));
     }
@@ -961,8 +923,6 @@ pub unsafe fn install(target: usize, destination: usize) -> Result<InstalledDeto
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 unsafe fn install_publishing(target: usize, destination: usize,
     slot: Option<&std::sync::atomic::AtomicUsize>) -> Result<InstalledDetour, DetourError> {
-    // SAFETY: same ownership contract as the caller; thunk hops are reads only.
-    let target = resolve_entry_thunk(target);
     if target % 4 != 0 {
         return Err(DetourError::Unaligned(target));
     }

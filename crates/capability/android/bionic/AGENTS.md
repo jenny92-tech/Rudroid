@@ -42,11 +42,6 @@ Capability `android_bionic`, `Kind::Runtime`, `requires = android_elf_load`, art
   The raw syscall entry shares that budget for ARM64 rt_sigaction6/7 only,
   reporting scalar operation/TID/result without dereferencing its kernel action.
   It forwards the kernel ABI unchanged; other syscalls retain the native tail call.
-- With diagnostics on, `cond_probe` reports at most 120 wait entries, 4000
-  notifications and 240 completed waits above 120 ms, each naming the caller
-  module plus offset. `RUDROID_DIAGNOSTIC_COND=0` silences it. The entries stay
-  on the original direct Rust path; only the caller return address is a
-  received scalar, and no guest memory, register set or stack is read.
 - With both diagnostics and RUDROID_DIAGNOSTIC_SYNC=1, a bounded observer records
   in-flight condition-wait calls and successful notification interfaces.
   Native payload lifetimes have anonymous generation ids; hot sampling is
@@ -75,7 +70,6 @@ Capability `android_bionic`, `Kind::Runtime`, `requires = android_elf_load`, art
 | Fatal diagnostics | `src/diagnostics.rs` | Abort message, `abort`, `__assert2`, `__stack_chk_fail` |
 | Sync and threads | `src/sync.rs`, `src/threads.rs` | Mutex/cond/rwlock/sem/barrier/spin facades; `pthread_attr_t` conversion, keys, once |
 | Private wait observation | `src/sync_entry.S`, `src/sync_observation.rs`, `tests/unit/sync_observation.rs` | Opt-in scalar caller address, anonymous lifetime/notification metadata and explicit sampling limits |
-| Private cond probe | `src/cond_probe.rs` | `RUDROID_DIAGNOSTICS=1` (opt out with `RUDROID_DIAGNOSTIC_COND=0`) bounded wait-entry, notification and long-wait lines with caller module offsets |
 | Destructors | `src/destructors.rs`, `src/atfork.c` | `__cxa_*` registries, `pthread_atfork` ledger, range finalizer |
 | C++ runtime ABI | `src/libstdcxx.c` | LIBC_O-gated allocation, LP64 futex guard and pure-virtual fatal entries |
 | stdio | `src/stdio.rs`, `src/stdio_variadic.c` | `FILE` facade, `__sF`, printf/scanf families |
