@@ -11,7 +11,9 @@ import json
 import os
 from pathlib import Path
 import posixpath
+import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -88,37 +90,37 @@ def acquire(component, cache, offline=None, progress=print):
     progress("准备组件：" + component["id"])
     if not (source is not None and source.is_file()) and urlparse(component.get("url", "")).scheme != "https":
         raise RuntimeError("缺少离线组件 " + str(filename) + "；此构建尚未配置 HTTPS 发布地址")
-    with tempfile.NamedTemporaryFile(dir=cache, prefix=".download-", delete=False) as target:
-        temporary = Path(target.name)
-        if source is not None and source.is_file():
-            with source.open("rb") as stream:
-                copy_download(stream, target, component)
-        else:
-            url = component.get("url", "")
-            if urlparse(url).scheme != "https":
-                raise RuntimeError("缺少离线组件 " + str(filename) + "；此构建尚未配置 HTTPS 发布地址")
-            with urlopen(url, timeout=30) as stream:
-                if urlparse(stream.geturl()).scheme != "https":
-                    raise RuntimeError("组件下载不能降级到非 HTTPS")
-                copy_download(stream, target, component)
-        target.flush()
-        os.fsync(target.fileno())
-    if digest(temporary) != expected:
-        raise RuntimeError("组件校验失败，保留现有环境：" + component["id"])
-    temporary.replace(destination)
+    with tempfile.TemporaryDirectory(dir=cache, prefix=".download-") as scratch:
+        temporary = Path(scratch) / filename
+        with temporary.open("xb") as target:
+            if source is not None and source.is_file():
+                with source.open("rb") as stream:
+                    copy_download(stream, target, component)
+            else:
+                url = component.get("url", "")
+                if urlparse(url).scheme != "https":
+                    raise RuntimeError("缺少离线组件 " + str(filename) + "；此构建尚未配置 HTTPS 发布地址")
+                with urlopen(url, timeout=30) as stream:
+                    if urlparse(stream.geturl()).scheme != "https":
+                        raise RuntimeError("组件下载不能降级到非 HTTPS")
+                    copy_download(stream, target, component)
+            target.flush()
+            os.fsync(target.fileno())
+        if digest(temporary) != expected:
+            raise RuntimeError("组件校验失败，保留现有环境：" + component["id"])
+        temporary.replace(destination)
     return destination
 
 
 def extract_component(archive, target, component):
     target = Path(target)
     allowed = {str(relative_path(name)) for name in component["files"]}
-    seen = set()
+    members = {}
     with tarfile.open(archive, "r:*") as package:
         for entry in package:
             path = relative_path(entry.name.rstrip("/"))
-            if str(path) not in allowed or str(path) in seen or not (entry.isfile() or entry.issym()):
+            if str(path) not in allowed or str(path) in members or not (entry.isfile() or entry.issym()):
                 raise ValueError("组件包含未声明或不支持的文件：" + entry.name)
-            seen.add(str(path))
             destination = target / path
             if destination.exists() or destination.is_symlink():
                 raise ValueError("组件之间存在路径冲突：" + str(path))
@@ -131,26 +133,76 @@ def extract_component(archive, target, component):
                 if entry.linkname.startswith("/") or resolved == ".." or resolved.startswith("../"):
                     raise ValueError("组件链接越过运行库边界")
                 destination.symlink_to(entry.linkname)
+                members[str(path)] = {"link": entry.linkname}
             else:
+                # Derive the expected digest from the verified archive stream.
+                h = hashlib.sha256()
                 with package.extractfile(entry) as source, destination.open("xb") as output:
-                    shutil.copyfileobj(source, output)
-                destination.chmod(0o755 if entry.mode & 0o111 else 0o644)
-    if seen != allowed:
+                    for block in iter(lambda: source.read(1024 * 1024), b""):
+                        h.update(block)
+                        output.write(block)
+                mode = 0o755 if entry.mode & 0o111 else 0o644
+                destination.chmod(mode)
+                members[str(path)] = {"mode": mode, "size": entry.size, "sha256": h.hexdigest()}
+    if members.keys() != allowed:
         raise ValueError("组件文件清单不完整")
+    return members
 
 
-def release_installed(release, components):
+def receipt_for(release):
     receipt = Path(release) / ".components.json"
-    if not receipt.is_file():
-        return False
-    actual = load_json(receipt).get("components", {})
-    return all(actual.get(item["id"]) == item["sha256"]
-               and all((Path(release) / name).exists() for name in item["files"])
-               for item in components)
+    if receipt.is_symlink() or not receipt.is_file():
+        return {}
+    return load_json(receipt)
+
+
+def verified_members(release, component, expected, *, quick=False):
+    """Return fresh stamps only for intact files. Never bless a changed file on reuse."""
+    if not isinstance(expected, dict) or expected.keys() != set(component["files"]):
+        return None
+    verified = {}
+    try:
+        for name, record in expected.items():
+            path = relative_path(name)
+            if not isinstance(record, dict) or any((release / parent).is_symlink()
+                    for parent in path.parents if parent != Path(".")):
+                return None
+            item = release / path
+            info = item.lstat()
+            if "link" in record:
+                if not stat.S_ISLNK(info.st_mode) or os.readlink(item) != record["link"]:
+                    return None
+                verified[name] = record
+                continue
+            if (not stat.S_ISREG(info.st_mode) or not re.fullmatch("[0-9a-f]{64}", str(record.get("sha256")))
+                    or info.st_size != record.get("size")
+                    or stat.S_IMODE(info.st_mode) != record.get("mode")):
+                return None
+            # The private ext4 image has ~800 MB of ordinary files. Only the
+            # launch check can skip hashing untouched inodes. Creating a hard
+            # link changes ctime, so re-stamp only after checking the bytes.
+            stamp = [info.st_ino, info.st_ctime_ns, info.st_mtime_ns]
+            if not quick or record.get("stamp") != stamp:
+                if digest(item) != record.get("sha256"):
+                    return None
+            verified[name] = dict(record, stamp=stamp)
+    except OSError:
+        return None
+    return verified
+
+
+def release_installed(release, components, *, quick=False):
+    receipt = receipt_for(release)
+    actual = receipt.get("components", {})
+    members = receipt.get("members", {})
+    return (isinstance(actual, dict) and isinstance(members, dict)
+            and all(actual.get(item["id"]) == item["sha256"]
+                    and verified_members(Path(release), item, members.get(item["id"]), quick=quick)
+                    is not None for item in components))
 
 
 def installed(runtime, components):
-    return release_installed(Path(runtime) / "runtime", components)
+    return release_installed(Path(runtime) / "runtime", components, quick=True)
 
 
 def reuse_component(current, staging, component):
@@ -176,12 +228,15 @@ def install_components(runtime, components, cache, offline=None, progress=print)
         current = runtime / "runtime"
         if current.exists() and not current.is_symlink():
             raise RuntimeError("检测到手工准备的旧环境；请使用新的数据目录，保留原目录中的玩家数据")
-        if installed(runtime, components):
+        if release_installed(current, components):
             progress("所需运行组件已安装")
             return
         # Keep previously installed providers when adding another game's needs.
-        receipt = runtime / "runtime/.components.json"
-        previous = load_json(receipt).get("components", {}) if receipt.is_file() else {}
+        receipt = receipt_for(current)
+        previous = receipt.get("components", {})
+        proofs = receipt.get("members", {})
+        if not isinstance(previous, dict) or not isinstance(proofs, dict):
+            raise ValueError("运行组件收据损坏")
         if previous:
             catalog = load_json(ROOT / "components/catalog.json")["components"]
             requested = {item["id"]: item for item in components}
@@ -189,9 +244,10 @@ def install_components(runtime, components, cache, offline=None, progress=print)
                 if name not in requested:
                     requested[name] = dict(catalog[name], id=name)
             components = list(requested.values())
-        archives = [(item, acquire(item, cache, offline, progress)) for item in components]
         reusable = {item["id"] for item in components if previous.get(item["id"]) == item["sha256"]
-                    and all((runtime / "runtime" / name).exists() for name in item["files"])}
+                    and verified_members(current, item, proofs.get(item["id"])) is not None}
+        archives = {item["id"]: acquire(item, cache, offline, progress) for item in components
+                    if item["id"] not in reusable}
         needed = sum(item["unpacked_bytes"] for item in components if item["id"] not in reusable) + 64 * 1024 ** 2
         if shutil.disk_usage(runtime).free < needed:
             raise RuntimeError("运行映像空间不足；现有运行库和存档保持不变")
@@ -200,21 +256,32 @@ def install_components(runtime, components, cache, offline=None, progress=print)
         identity = hashlib.sha256(json.dumps({x["id"]: x["sha256"] for x in components}, sort_keys=True).encode()).hexdigest()[:16]
         destination = releases / identity
         if destination.exists() and not release_installed(destination, components):
-            destination = Path(tempfile.mkdtemp(prefix=identity + "-repair-", dir=releases)) / "runtime"
-        if not destination.exists():
+            # Do not move or overwrite an active tree, even on a failed repair.
+            destination = None
+        if destination is None or not destination.exists():
             staging = Path(tempfile.mkdtemp(prefix=".install-", dir=releases))
             try:
-                for item, archive in archives:
-                    progress("安装组件：" + item["id"])
-                    if item["id"] in reusable:
-                        reuse_component(runtime / "runtime", staging, item)
+                members = {}
+                for item in components:
+                    name = item["id"]
+                    progress("安装组件：" + name)
+                    if name in reusable:
+                        reuse_component(current, staging, item)
+                        expected = proofs[name]
                     else:
-                        extract_component(archive, staging, item)
+                        expected = extract_component(archives[name], staging, item)
+                    members[name] = verified_members(staging, item, expected)
+                    if members[name] is None:
+                        raise RuntimeError("运行组件写入校验失败：" + name)
+                receipt = {"components": {x["id"]: x["sha256"] for x in components},
+                           "members": members}
+                (staging / ".components.json").write_text(json.dumps(receipt, sort_keys=True))
+                if destination is None:
+                    destination = releases / (identity + "-repair-" + staging.name.removeprefix(".install-"))
+                staging.rename(destination)
             except BaseException:
                 shutil.rmtree(staging)
                 raise
-            (staging / ".components.json").write_text(json.dumps({"components": {x["id"]: x["sha256"] for x in components}}, sort_keys=True))
-            staging.rename(destination)
         pointer = runtime / ".runtime-next"
         if pointer.is_symlink():
             pointer.unlink()

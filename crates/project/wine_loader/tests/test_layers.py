@@ -176,6 +176,109 @@ class ComponentInstallTests(unittest.TestCase):
         self.assertEqual((self.runtime / "runtime/bin/wine").stat().st_ino, original_inode)
         self.assertEqual((self.runtime / "sessions/save.txt").read_text(), "save")
 
+    def test_changed_core_is_never_hardlinked_into_an_added_provider(self):
+        core = self.component("core", {"bin/wine": b"good"})
+        keep = self.component("keep", {"bin/box": b"same"})
+        extra = self.component("extra", {"graphics/new.dll": b"new"})
+        self.install([core, keep])
+        previous = (self.runtime / "runtime").resolve()
+        (previous / "bin/wine").write_bytes(b"evil")
+        self.assertFalse(installer.installed(self.runtime, [core]))
+        self.install([extra])
+        current = self.runtime / "runtime"
+        self.assertEqual((current / "bin/wine").read_bytes(), b"good")
+        self.assertEqual((previous / "bin/wine").read_bytes(), b"evil")
+        self.assertTrue((current / "bin/box").samefile(previous / "bin/box"))
+        self.assertTrue(installer.installed(self.runtime, [core, keep, extra]))
+
+    def test_repair_rechecks_content_mode_type_and_already_published_destination(self):
+        core = self.component("core", {"bin/wine": b"good"})
+        self.install([core])
+        player = self.runtime / "sessions/save"
+        player.write_text("unchanged")
+        for damage in ("same-size", "truncated", "mode", "link", "linked-parent"):
+            with self.subTest(damage=damage):
+                old = (self.runtime / "runtime").resolve()
+                path = old / "bin/wine"
+                if damage == "mode":
+                    path.chmod(0o755)
+                elif damage == "link":
+                    path.unlink()
+                    path.symlink_to(player)
+                elif damage == "linked-parent":
+                    path.parent.rename(old / "renamed")
+                    path.parent.symlink_to("renamed")
+                else:
+                    path.write_bytes(b"gone" if damage == "same-size" else b"x")
+                self.assertFalse(installer.installed(self.runtime, [core]))
+                self.install([core])
+                fixed = self.runtime / "runtime/bin/wine"
+                self.assertEqual(fixed.read_bytes(), b"good")
+                self.assertEqual(fixed.stat().st_mode & 0o777, 0o644)
+                self.assertFalse(fixed.is_symlink() or fixed.parent.is_symlink())
+                self.assertEqual(player.read_text(), "unchanged")
+
+    def test_fast_launch_and_full_repair_have_different_io_budgets(self):
+        core = self.component("core", {"bin/wine": b"good"})
+        self.install([core])
+        with mock.patch.object(installer, "digest", wraps=installer.digest) as sha:
+            self.assertTrue(installer.installed(self.runtime, [core]))
+            sha.assert_not_called()
+            self.install([core])
+            sha.assert_called_once_with(self.runtime / "runtime/bin/wine")
+        receipt = self.runtime / "runtime/.components.json"
+        write_json(receipt, {"components": {"core": core["sha256"]}})
+        self.assertFalse(installer.installed(self.runtime, [core]))
+        self.install([core])
+        self.assertTrue(installer.installed(self.runtime, [core]))
+
+    def test_failed_staging_keeps_last_pointer_and_removes_partial_tree(self):
+        core = self.component("core", {"bin/wine": b"good"})
+        self.install([core])
+        current = (self.runtime / "runtime").readlink()
+        (self.runtime / current / "bin/wine").write_bytes(b"bad")
+        extract = installer.extract_component
+        def damaged(archive, root, item):
+            members = extract(archive, root, item)
+            (root / "bin/wine").write_bytes(b"evil")
+            return members
+        with mock.patch.object(installer, "extract_component", side_effect=damaged):
+            with self.assertRaisesRegex(RuntimeError, "写入校验失败"):
+                self.install([core])
+        self.assertEqual((self.runtime / "runtime").readlink(), current)
+        self.assertEqual(list((self.runtime / "releases").iterdir()), [self.runtime / current])
+
+    def test_component_link_target_is_verified_without_following_it(self):
+        core = self.component("core", {"lib/a": b"data", "lib/b": b"data"})
+        path = self.offline / "links.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            entry = tarfile.TarInfo("lib/current")
+            entry.type, entry.linkname = tarfile.SYMTYPE, "a"
+            archive.addfile(entry)
+        link = dict(id="links", archive=path.name, sha256=catalog.digest(path),
+                    bytes=path.stat().st_size, unpacked_bytes=0, files=["lib/current"])
+        self.install([core, link])
+        target = self.runtime / "runtime/lib/current"
+        target.unlink()
+        target.symlink_to("b")
+        self.assertFalse(installer.installed(self.runtime, [core, link]))
+        self.install([core, link])
+        self.assertEqual(target.readlink(), Path("a"))
+
+    def test_no_download_residue_or_publication_on_repeated_bad_repair(self):
+        core = self.component("core", {"bin/wine": b"good"})
+        self.install([core])
+        installed = self.runtime / "runtime"
+        pointer = installed.readlink()
+        (installed / "bin/wine").write_bytes(b"xxxx")
+        (self.cache / core["archive"]).unlink()
+        for size in (core["bytes"], 1):
+            (self.offline / core["archive"]).write_bytes(b"x" * size)
+            with self.assertRaisesRegex(RuntimeError, "校验失败"):
+                self.install([core])
+            self.assertEqual(installed.readlink(), pointer)
+            self.assertEqual(list(self.cache.glob(".download-*")), [])
+
     def test_corrupt_download_does_not_replace_a_working_environment(self):
         core = self.component("core", {"bin/wine": b"core"})
         self.install([core])
