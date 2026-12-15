@@ -13,7 +13,7 @@ TrimUI Box64 / XWayland / GL4ES / Crusty 实验路径。启动器沿用 [config.
 | `[gpu] renderWidth/renderHeight` | 正整数对用作内部尺寸，均为零时按 `[device] displayWidth/displayHeight` 乘 `renderScalePercent`（50、75、100）取整。实际输出以 EGL 表面为准。 |
 | `[gpu] renderScaleSharp` | true 或非零整数使用最近邻，false 或 0 使用线性过滤。省略时与 Launcher Pack 一样默认 true。 |
 
-本游戏建议固定 680×510，其他内部尺寸可能裁掉原始 UI。Launcher Pack 改比例会清零固定尺寸，需同时核对点击坐标。例如 640×360 容不下模板里的 (350,374)。分辨率必须适合屏幕，修改后重启，包含尺寸变化的一整份更新延迟到下次启动。其余字段由适配器和运行组件分别每 500 ms 检查，画面停止提交时显示设置等待下一帧。运行中配置不合法保留上一份有效值。
+本游戏建议固定 680×510，其他内部尺寸可能裁掉原始 UI。Launcher Pack 改比例会清零固定尺寸，需同时核对点击坐标。例如 640×360 容不下模板里的 (350,374)。分辨率必须适合屏幕，修改后重启，包含尺寸变化的一整份更新延迟到下次启动。其余字段由按键和显示组件分别每 500 ms 检查，画面停止提交时显示设置等待下一帧。运行中配置不合法保留上一份有效值。
 
 旧 UI 没有对应控件的字段使用游戏模板。可用现有 toml merge 接口调整，无需新增解析器。
 
@@ -30,8 +30,15 @@ TrimUI Box64 / XWayland / GL4ES / Crusty 实验路径。启动器沿用 [config.
 
 ## 接入与验证
 
-在包含 GLES3 头文件、Linux 输入头和目标 libcjson.so.1 的交叉编译环境用 `./build.sh OUTPUT` 构建独立组件。可指定 CC 和 CJSON_LIB。运行端需要 Bash、Python 3.11+ 或 Python 3.10 加 tomli、libX11、libXtst、EGL、GLES3。将 legacy-pad、legacy-present.so、adapt.py 和 session.sh 放在游戏工作目录，首次准备时写入模板，不覆盖用户配置。
+按键与显示组件静态链接 rudroid-host-config。每个进程自行检查 TOML 内容，校验通过后整体替换设置，无需转换进程。临时目录只传递鼠标状态及存放会话文件。
 
-1. Bash 加载 `. ./session.sh`，退出清理函数中调用 legacy_cleanup，执行 `legacy_settings "$PORT_TOML" || exit 1`，省略路径时取工作目录 config.toml。执行 legacy_watch。适配器在临时目录生成私有快照，游戏和启动器不写此中间文件。
-2. 用 width、height 配置 Weston 和 Player。ARM64 预加载列表中 legacy-present.so 放在 libcrusty.so 之前。XWayland :0 就绪后启动 legacy-pad。结束时停止按键进程并等待，再清理会话。
-3. 在本目录执行 `python3 -m unittest test_adapt`。目标机的 legacy-test 使用 tests/runtime.json 作为只读测试夹具和 /tmp 临时文件，验证按键、视口、错误回退和限帧。测试文件无需随正式端口发布。
+1. 在 Rudroid 根目录运行 `bash crates/scripts/docker-rust.sh web-config`。在此目录使用含 GLES3 和 Linux 输入头的 ARM64 编译环境运行 `sh build.sh OUTPUT`。可用 CC 选择编译器，用 WEB_CONFIG_LIB 指定上一步生成的 librudroid_unity_web_config.a。
+2. 一起部署 legacy-pad、legacy-present.so 和 session.sh。配套使用 Launcher Pack 的 launcher_platform.sh、launcher_linux.sh、launcher_weston.sh，先调用 launcher_linux_desktop 保存宿主会话。Bash 加载 `. ./session.sh`，执行 `legacy_settings "$PORT_TOML" || exit 1`，省略路径时取当前目录 config.toml。用 width、height 设置 Weston 和 Player。预加载时 legacy-present.so 排在 libcrusty.so 前面。Weston 分配显示号后启动 legacy-pad，等待其完成 XOpenDisplay 再启动 Player。退出时停止两个进程，再调用 legacy_cleanup。
+3. 执行 `bash crates/scripts/docker-rust.sh test --release -- -p rudroid-unity-web-config`。在目标机单独的测试目录放入 config.toml 模板和 legacy-test，执行 ./legacy-test，验证调整按键、画面、帧率及非法输入回退。测试使用临时文件，不修改用户设置。
+
+## 启动兼容性
+
+- 先保存有效的桌面 Wayland 会话，再启动独立 Weston。从本次 west.log 提取 DISPLAY，按键进程实际连接 X11 后才启动 Player。返回 2 表示没有可用手柄，5 表示显示连接或就绪通知失败。LEGACY_JOYSTICK 可显式指定 joydev 节点，缺省按按键能力枚举，优先虚拟手柄，忽略运动传感器。
+- 用加载器的 --list 检查带预加载插件的 Box64。优先系统加载器，失败后尝试私有 glibc，不改系统库。运行中延迟加载的库仍需实机验证。
+- 有宿主 Wayland 时交给 Crusty 桌面模式。Sway 仅对本次 Player PID 和窗口标题同时匹配的窗口请求全屏和焦点，退出后由合成器管理焦点。保留游戏坐标，按实际 EGL 表面绘制。
+- 在本目录运行 bash tests/session.sh 测试 Crusty 环境。显示编号、桌面探测与加载器测试见 Launcher Pack 的 tests/test_launcher_linux.sh。Linux joydev 选择器见 ../../common/joydev.h，调用方传入可选路径并负责关闭返回的文件描述符。RG353VS 的原始成功记录来自外部手动适配，不能替代本包真机验收。

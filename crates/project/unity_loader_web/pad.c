@@ -1,4 +1,6 @@
 #define _GNU_SOURCE
+#include <glob.h>
+#include "../../common/joydev.h"
 #include <sched.h>
 #include <sys/mount.h>
 #include "settings.h"
@@ -49,18 +51,20 @@ int main(int argc, char **argv) {
     printf("%d %d\n", s.width, s.height);
     return 0;
   }
-  int fd = open("/dev/input/js0", O_RDONLY | O_NONBLOCK);
-  unsigned short buttons[KEY_MAX - BTN_MISC + 1] = {0};
-  unsigned char axes[ABS_CNT] = {0}, nb = 0, na = 0;
-  if (fd < 0 || ioctl(fd, JSIOCGBTNMAP, buttons) < 0 ||
-      ioctl(fd, JSIOCGAXMAP, axes) < 0)
+  RudroidJoydev joy = {0};
+  int fd = rudroid_joydev_open(&joy, getenv("LEGACY_JOYSTICK"));
+  if (fd < 0)
     return 2;
-  ioctl(fd, JSIOCGBUTTONS, &nb);
-  ioctl(fd, JSIOCGAXES, &na);
+  if (argc == 2 && !strcmp(argv[1], "--check-pad")) {
+    close(fd);
+    return 0;
+  }
   void *x = dlopen("libX11.so.6", RTLD_NOW | RTLD_GLOBAL),
        *t = dlopen("libXtst.so.6", RTLD_NOW);
-  if (!x || !t)
+  if (!x || !t) {
+    fprintf(stderr, "legacy: libX11 or libXtst unavailable\n");
     return 3;
+  }
   void *(*openD)(char *) = dlsym(x, "XOpenDisplay");
   int (*motion)(void *, int, int, int, unsigned long) =
       dlsym(t, "XTestFakeMotionEvent");
@@ -71,9 +75,28 @@ int main(int argc, char **argv) {
   int (*flush)(void *) = dlsym(x, "XFlush");
   if (!openD || !motion || !click || !key || !flush)
     return 4;
-  void *d = openD(":0");
-  if (!d)
+  // Keep the probing client connected while Box64 starts. XWayland is
+  // socket-activated and its socket alone does not imply X11 readiness.
+  const char *display = getenv("DISPLAY");
+  if (!display || !*display)
     return 5;
+  void *d = NULL;
+  for (int i = 0; !d && i < 80; i++) {
+    d = openD(NULL);
+    if (!d)
+      usleep(100000);
+  }
+  if (!d) {
+    fprintf(stderr, "legacy: cannot connect to %s\n", display);
+    return 5;
+  }
+  const char *ready = getenv("LEGACY_READY");
+  if (ready) {
+    int marker = open(ready, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (marker < 0)
+      return 5;
+    close(marker);
+  }
   signal(SIGTERM, done);
   signal(SIGINT, done);
   int held[BUTTONS] = {0}, old[SECONDARY + 1] = {0};
@@ -91,15 +114,15 @@ int main(int argc, char **argv) {
     ssize_t bytes = read(fd, &e, sizeof e);
     if (bytes == sizeof e) {
       int n = e.number, v = e.value;
-      if ((e.type & ~JS_EVENT_INIT) == JS_EVENT_BUTTON && n < nb) {
-        int i = slot(buttons[n]);
+      if ((e.type & ~JS_EVENT_INIT) == JS_EVENT_BUTTON && n < joy.nb) {
+        int i = slot(joy.buttons[n]);
         if (i >= 0) {
           if (!held[i] && v && !(e.type & JS_EVENT_INIT))
             pressed = i;
           held[i] = !!v;
         }
-      } else if ((e.type & ~JS_EVENT_INIT) == JS_EVENT_AXIS && n < na) {
-        int c = axes[n];
+      } else if ((e.type & ~JS_EVENT_INIT) == JS_EVENT_AXIS && n < joy.na) {
+        int c = joy.axes[n];
         if (c == ABS_X)
           rx = v;
         if (c == ABS_Y)

@@ -43,6 +43,7 @@ members = [
     "capability/unity/gamepatch/vampire_survivors",
     "capability/unity/gamepatch/soul_knight",
     "project/unity_loader",
+    "project/unity_loader_web",
 ]
 
 # Fixture crates: own [workspace] and lock file, built on demand by tests, never shipped.

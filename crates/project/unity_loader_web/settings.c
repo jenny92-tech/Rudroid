@@ -4,31 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-// Public opaque C API of the device's libcjson.so.1. No struct layout
-// dependency.
-typedef struct cJSON J;
-extern J *cJSON_ParseWithOpts(const char *, const char **, int);
-extern void cJSON_Delete(J *);
-extern J *cJSON_GetObjectItemCaseSensitive(const J *, const char *);
-extern int cJSON_GetArraySize(const J *);
-extern char *cJSON_GetStringValue(const J *);
-extern double cJSON_GetNumberValue(const J *);
-#define field cJSON_GetObjectItemCaseSensitive
-static const char *buttons[] = {"south", "east",   "west", "north",
-                                "start", "select", "l1",   "r1",
-                                "up",    "down",   "left", "right"};
-static int pick(J *obj, const char *key, const char **names) {
-  const char *v = cJSON_GetStringValue(field(obj, key));
-  if (v)
-    for (int i = 0; names[i]; i++)
-      if (!strcmp(v, names[i]))
-        return i;
-  return -1;
-}
-static int integer(J *obj, const char *key, int max) {
-  double n = cJSON_GetNumberValue(field(obj, key));
-  return n >= 0 && n <= max && n == (int)n ? (int)n : -1;
-}
+// Matches the by-value Snapshot in src/lib.rs. C owns key translation.
+typedef struct {
+  int32_t status, width, height, mode, sharp, fps, mouse;
+  char actions[BUTTONS][32];
+} Snapshot;
+extern Snapshot rudroid_web_poll(void);
+
 // XWayland keycodes for the standard evdev layout used by this backend.
 static bool action(Action *a, const char *v, int w, int h) {
   if (!v || !*v)
@@ -61,32 +43,6 @@ static bool action(Action *a, const char *v, int w, int h) {
   }
   return false;
 }
-static bool decode(Settings *s, J *root) {
-  J *in = field(root, "input"), *d = field(root, "display"),
-    *u = field(root, "unity");
-  if (!in || !d || !u || cJSON_GetArraySize(root) != 4 ||
-      cJSON_GetArraySize(in) != BUTTONS || cJSON_GetArraySize(d) != 4 ||
-      cJSON_GetArraySize(u) != 1)
-    return false;
-  s->mouse_start = integer(root, "mouse_start", 1);
-  if (s->mouse_start < 0)
-    return false;
-  s->width = integer(d, "render_width", 4096);
-  s->height = integer(d, "render_height", 4096);
-  s->fps = integer(u, "target_fps", 240);
-  s->mode =
-      pick(d, "scale_mode",
-           (const char *[]){"aspect", "stretch", "crop", "original", NULL});
-  s->nearest = pick(d, "filter", (const char *[]){"linear", "nearest", NULL});
-  if (s->width < 1 || s->height < 1 || s->fps < 0 || s->mode < 0 ||
-      s->nearest < 0)
-    return false;
-  for (int i = 0; i < BUTTONS; i++)
-    if (!action(&s->buttons[i], cJSON_GetStringValue(field(in, buttons[i])),
-                s->width, s->height))
-      return false;
-  return true;
-}
 int64_t now_ns(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -94,30 +50,19 @@ int64_t now_ns(void) {
 }
 bool refresh(Settings *s) {
   static int64_t next;
-  static char last[4097];
   int64_t now = now_ns();
   if (now < next)
     return false;
   next = now + 500000000;
-  const char *path = getenv("LEGACY_SETTINGS");
-  if (!path) return false;
-  FILE *f = fopen(path, "rb");
-  if (!f)
+  Snapshot doc = rudroid_web_poll();
+  if (doc.status == 0)
     return false;
-  char buf[4097];
-  size_t n = fread(buf, 1, sizeof buf, f);
-  int error = ferror(f);
-  fclose(f);
-  if (error || !n || n == sizeof buf || memchr(buf, 0, n))
-    return false;
-  buf[n] = 0;
-  if (!strcmp(last, buf))
-    return false;
-  memcpy(last, buf, n + 1);
-  Settings candidate = {0};
-  J *root = cJSON_ParseWithOpts(buf, NULL, 1);
-  bool ok = root && decode(&candidate, root);
-  cJSON_Delete(root);
+  Settings candidate = {.width = doc.width, .height = doc.height,
+                        .mode = doc.mode, .nearest = doc.sharp,
+                        .fps = doc.fps, .mouse_start = doc.mouse};
+  bool ok = doc.status == 1;
+  for (int i = 0; ok && i < BUTTONS; i++)
+    ok = action(&candidate.buttons[i], doc.actions[i], doc.width, doc.height);
   if (!ok) {
     fprintf(stderr, "legacy: invalid settings, retaining previous values\n");
     return false;

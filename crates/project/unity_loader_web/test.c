@@ -1,3 +1,5 @@
+#define _GNU_SOURCE
+#include "../../common/joydev.h"
 // Standalone settings and live-reload test. Run beside the unmodified example.
 #include "settings.h"
 #include <assert.h>
@@ -7,7 +9,7 @@
 #include <unistd.h>
 static char path[] = "/tmp/settings.XXXXXX";
 static void change(const char *from, const char *to) {
-  FILE *f = fopen("tests/runtime.json", "rb");
+  FILE *f = fopen("config.toml", "rb");
   assert(f);
   char buf[4097] = {0};
   assert(fread(buf, 1, 4096, f) > 0);
@@ -22,10 +24,18 @@ static void change(const char *from, const char *to) {
   usleep(510000);
 }
 int main(void) {
+  RudroidJoydev physical = {.buttons = {BTN_SOUTH, BTN_EAST}, .nb = 2};
+  RudroidJoydev virtual_pad = physical, sensor = physical;
+  strcpy(virtual_pad.name, "InputPlumber Virtual Gamepad");
+  strcpy(sensor.name, "Virtual Motion Sensors");
+  assert(rudroid_joydev_score(&physical) > 0);
+  assert(rudroid_joydev_score(&virtual_pad) > rudroid_joydev_score(&physical));
+  assert(!rudroid_joydev_score(&sensor));
+  assert(!rudroid_joydev_score(&(RudroidJoydev){.na = 3}));
   int fd = mkstemp(path);
   assert(fd >= 0);
   close(fd);
-  setenv("LEGACY_SETTINGS", path, 1);
+  setenv("LEGACY_TOML", path, 1);
   Settings s = {0};
   change("aspect", "aspect");
   assert(refresh(&s));
@@ -35,6 +45,8 @@ int main(void) {
   assert(s.buttons[L1].code == POINTER && s.buttons[R1].code == MOUSE);
   Rect r = viewport(s, 1280, 720);
   assert(r.x == 160 && r.w == 960 && r.y == 0 && r.h == 720);
+  r = viewport(s, 640, 480);
+  assert(r.x == 0 && r.y == 0 && r.w == 640 && r.h == 480);
   change("aspect", "stretch");
   assert(refresh(&s));
   r = viewport(s, 1280, 720);
@@ -47,13 +59,13 @@ int main(void) {
   assert(refresh(&s));
   r = viewport(s, 1280, 720);
   assert(r.x == 300 && r.y == 105);
-  change("\"south\": \"x\"", "\"south\": \"enter\"");
+  change("BUTTON_A = \"x\"", "BUTTON_A = \"enter\"");
   assert(refresh(&s) && s.buttons[SOUTH].code == 36);
-  change("fps\": 0", "fps\": 20");
+  change("fps = 0", "fps = 20");
   assert(refresh(&s) && s.fps == 20);
-  change("fps\": 0", "fps\": -1");
+  change("fps = 0", "fps = -1");
   assert(!refresh(&s) && s.fps == 20);
-  change("fps\": 0", "fps\": 241");
+  change("fps = 0", "fps = 241");
   assert(!refresh(&s) && s.fps == 20);
   change("350,374", "900,374");
   assert(!refresh(&s) && s.fps == 20);

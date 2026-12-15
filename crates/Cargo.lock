@@ -447,6 +447,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rudroid-unity-web-config"
+version = "0.0.0"
+dependencies = [
+ "rudroid-host-config",
+]
+
+[[package]]
 name = "rudroid-vulkan-wsi-allocator"
 version = "0.0.0"
 dependencies = [

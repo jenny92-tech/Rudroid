@@ -40,8 +40,10 @@ static void present(Settings s) {
   LOAD(glClearBufferfv);
   LOAD(glColorMask);
   LOAD(glScissor);
-  static int width, height;
-  if (!width) {
+  // Sway can configure fullscreen after the first buffer. The panel may
+  // also be smaller than the logical X display (e.g. 640x480 vs 680x510).
+  int width, height;
+  {
     void *(*display)(void) = dlsym(egl, "eglGetCurrentDisplay");
     void *(*surface)(int) = dlsym(egl, "eglGetCurrentSurface");
     unsigned (*query)(void *, void *, int, int *) =
@@ -56,8 +58,8 @@ static void present(Settings s) {
     width = w;
     height = h;
   }
-  if (s.width > width || s.height > height)
-    return;
+  int source_w = s.width < width ? s.width : width;
+  int source_h = s.height < height ? s.height : height;
   Rect rect = viewport(s, width, height);
   GLint src, dst, t, mask[4];
   pglGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &dst);
@@ -81,7 +83,7 @@ static void present(Settings s) {
   pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb);
   if (pglCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
     goto restore;
-  pglBlitFramebuffer(0, 0, s.width, s.height, 0, 0, s.width, s.height,
+  pglBlitFramebuffer(0, 0, source_w, source_h, 0, 0, source_w, source_h,
                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
   pglBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
   pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -130,7 +132,7 @@ static void present(Settings s) {
       free(pixels);
     }
   }
-  pglBlitFramebuffer(0, 0, s.width, s.height, rect.x, rect.y, rect.x + rect.w,
+  pglBlitFramebuffer(0, 0, source_w, source_h, rect.x, rect.y, rect.x + rect.w,
                      rect.y + rect.h, GL_COLOR_BUFFER_BIT,
                      s.nearest ? GL_NEAREST : GL_LINEAR);
   // Crusty bypasses the compositor cursor. Draw after scaling in output pixels.

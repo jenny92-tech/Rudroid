@@ -1,0 +1,12 @@
+[package]
+name = "rudroid-unity-web-config"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+rudroid-host-config = { path = "../../common/host-config" }
