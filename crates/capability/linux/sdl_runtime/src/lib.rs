@@ -106,6 +106,7 @@ pub mod audio;
 #[cfg(feature = "sdl")]
 pub mod window;
 #[cfg(feature = "sdl")]
+#[path = "../../../../common/startup_brand/mod.rs"]
 mod startup_brand;
 #[cfg(all(feature = "sdl", target_os = "linux"))]
 mod render_scale;

@@ -1,0 +1,14 @@
+{
+  "mouse_start": 1,
+  "input": {
+    "south": "x", "east": "x", "west": "space", "north": "space",
+    "start": "p", "select": "click:350,374",
+    "l1": "mouse_mode", "r1": "mouse1",
+    "up": "up", "down": "down", "left": "left", "right": "right"
+  },
+  "display": {
+    "render_width": 680, "render_height": 510,
+    "scale_mode": "aspect", "filter": "linear"
+  },
+  "unity": { "target_fps": 0 }
+}
