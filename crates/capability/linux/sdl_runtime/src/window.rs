@@ -49,7 +49,7 @@ mod gl {
 /// diagnostic clear is never presented; corner readbacks remain outside
 /// the mascot and wordmark so artwork changes cannot affect verification.
 const BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-const FOREGROUND: [f32; 4] = [0.035, 0.047, 0.063, 1.0];
+const FOREGROUND: [f32; 4] = startup_brand::BACKGROUND;
 
 fn to_byte(value: f32) -> u8 {
     (value * 255.0).round() as u8

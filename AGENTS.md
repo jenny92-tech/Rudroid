@@ -3,6 +3,13 @@
 Handheld porting toolkit with a Rust runtime for ARM64 Android Unity libraries
 on ARM64 Linux. The native loader runs Android IL2CPP titles and prepared Mono titles.
 
+## 公共组件复用优先
+
+- 动手前先按职责跨仓库查找已有实现、调用方和测试。查到组件后确认实际调用链，不能只凭名称判断能力缺失。
+- 能直接复用就调用已有接口。能力不足时优先扩展原组件并补回归测试。只有确认没有合适实现，或原组件确实无法扩展时，才新增组件，并说明查过哪些实现及不能复用的具体原因。
+- 按职责归属放置代码。跨引擎能力放在对应公共层，引擎层只处理引擎差异，游戏层只保留该游戏的配置和特例。禁止在单个游戏或插件里复制公共逻辑，也不要另建功能重叠的公共模块。
+- 验收时检查重复实现，验证原有调用方和新增调用方，说明哪些已接入、哪些仅可复用、哪些尚未验证。单个游戏跑通不能替代公共层回归。
+
 ## Role
 
 NS runtime and offline preparation belong to [nx_loader](crates/project/nx_loader/AGENTS.md), with independent Make builds and MIT/third-party terms.

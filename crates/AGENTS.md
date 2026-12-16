@@ -100,6 +100,7 @@ and sync that table with this Contents section.
 | Windows runner | [project/wine_loader/](project/wine_loader/AGENTS.md) | Independent Box64/Wine compatibility runtime and pack builders |
 | NS loader | [project/nx_loader/](project/nx_loader/AGENTS.md) | Independent MIT/third-party Make project for D2R and Soul Knight NS |
 | Unity loader | `project/unity_loader/` | Thin CLI (`rudroid-unity-loader` / `rudroid-loader`) + re-exports over host-core |
+| Unity Web | `project/unity_loader_web/` | Linux Player display and input adapter for legacy Web Player games |
 | Docker entry | `scripts/docker-rust.sh` | The only Docker build/check/test entry |
 | Optional Vulkan sources | `scripts/vulkan-input.py` | Pinned, SHA256-verified WSI/headers in the existing target cache; no toolchain installation |
 | Optional Mali ICD | `scripts/malisx2-input.py`, `scripts/malisx2-kit.sh`, `scripts/test_malisx2_input.py` | Pinned Linux source, offline Release driver build, source receipts and separate GNU ABI audit; Android packages are not substitutes |

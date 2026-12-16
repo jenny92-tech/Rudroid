@@ -4,10 +4,8 @@
 
 #![forbid(unsafe_code)]
 
-pub(super) const MASCOT_SIDE: i32 = 300;
-pub(super) const MASCOT: &[u8; 300 * 300 * 4] = include_bytes!("../assets/mascot.rgba");
-pub(super) const TITLE: &str = "RUDROID";
-const SUBTITLE: &str = "ANDROID LOADER";
+include!("design.rs");
+pub(super) const MASCOT: &[u8; MASCOT_LEN] = include_bytes!("assets/mascot.rgba");
 
 /// One attribute carries clip coordinates and either image UVs or a solid
 /// color selector. The fresh startup context submits this batch only once.
@@ -20,12 +18,12 @@ pub(super) fn vertices(width: u32, height: u32) -> Vec<[f32; 4]> {
         [3.0, -1.0, -1.0, 0.0],
         [-1.0, 3.0, -1.0, 0.0],
     ]);
-    let side = unit * 0.55;
+    let side = unit * ART_SIZE;
     // Retain the artwork's transparent border for padding from the screen
     // edge. Verification samples the background outside all brand content.
-    quad(&mut out, w, h, [(w - side) * 0.5, h * 0.5 + unit * 0.06 - side, side, side], None);
-    text(&mut out, w, h, TITLE, h * 0.5 + unit * 0.055, unit / 100.0, -2.0);
-    text(&mut out, w, h, SUBTITLE, h * 0.5 + unit * 0.175, unit / 220.0, -3.0);
+    quad(&mut out, w, h, [(w - side) * 0.5, h * 0.5 + unit * ART_BOTTOM - side, side, side], None);
+    text(&mut out, w, h, TITLE, h * 0.5 + unit * TITLE_TOP, unit / TITLE_GRID, -2.0);
+    text(&mut out, w, h, SUBTITLE, h * 0.5 + unit * LABEL_TOP, unit / LABEL_GRID, -3.0);
     out
 }
 
@@ -55,22 +53,5 @@ fn text(out: &mut Vec<[f32; 4]>, w: f32, h: f32, value: &str, top: f32, scale: f
                     top + row as f32 * scale, (x - start) as f32 * scale, scale], Some(solid));
             }
         }
-    }
-}
-
-fn glyph(letter: u8) -> [u8; 7] {
-    match letter {
-        b'A' => [14, 17, 17, 31, 17, 17, 17],
-        b'D' => [30, 17, 17, 17, 17, 17, 30],
-        b'E' => [31, 16, 16, 30, 16, 16, 31],
-        b'I' => [31, 4, 4, 4, 4, 4, 31],
-        b'L' => [16, 16, 16, 16, 16, 16, 31],
-        b'N' => [17, 25, 25, 21, 19, 19, 17],
-        b'O' => [14, 17, 17, 17, 17, 17, 14],
-        b'R' => [30, 17, 17, 30, 20, 18, 17],
-        b'T' => [31, 4, 4, 4, 4, 4, 4],
-        b'U' => [17, 17, 17, 17, 17, 17, 14],
-        b'Y' => [17, 17, 10, 4, 4, 4, 4],
-        _ => [0; 7],
     }
 }

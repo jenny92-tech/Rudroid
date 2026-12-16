@@ -44,6 +44,91 @@ extern "C" fn reflect_invoke(
     CALLS.fetch_add(1, Ordering::SeqCst);
     std::ptr::null_mut()
 }
+// Exercise the real JNI wrapper without entering a frame or waiting on a timeout.
+fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject) {
+    thread_local! {
+        static RESULTS: std::cell::RefCell<Vec<(String, i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    extern "C" fn record(env: JniEnv, _: JObject, name: JObject, state: i32, error: i32) {
+        let name = env.string_utf(name).unwrap().to_string_lossy().into_owned();
+        RESULTS.with(|results| results.borrow_mut().push((name, state, error)));
+    }
+
+    static LISTENERS: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn listener(_: JniEnv, _: JObject, _: i64, _: JObject, _: JObject, _: JObject) {
+        LISTENERS.fetch_add(1, Ordering::SeqCst);
+    }
+    let ordinary = c"org/rudroid/tests/PackListener";
+    assert_eq!(rudroid_common::jni_abi::declare_superclass(env, ordinary,
+        c"com/unity3d/player/IAssetPackManagerStatusQueryCallback"), 0);
+    assert_eq!(env.register_class(ordinary, &[Native::new4(
+        c"onStatusResult", c"(J[Ljava/lang/String;[I[I)V", listener,
+    )]), 0);
+    let class = env.find_class(ordinary);
+    let other = env.alloc_object(class);
+    let core = env.find_class(c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks");
+    assert_eq!(env.register(core, &[Native::new3(
+        c"nativeStatusQueryResult", c"(Ljava/lang/String;II)V", record,
+    )]), 0);
+    let callback = env.alloc_object(core);
+    let string = env.find_class(c"java/lang/String");
+    let installed = env.new_string_utf(c"UnityDataAssetPack");
+    let missing = env.new_string_utf(c"MissingPack");
+    let empty = env.new_string_utf(c"UnityStreamingAssetsPack");
+    let names = env.new_object_array(3, string, installed);
+    env.set_object_array_element(names, 1, empty);
+    env.set_object_array_element(names, 2, missing);
+    let batch = env.method(pad, c"getAssetPackStates",
+        c"([Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V").unwrap();
+    let single = env.method(pad, c"getAssetPackState",
+        c"(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V").unwrap();
+    // Like a separate UnityMain, this caller has its own Looper. The PAD
+    // result must survive its exit and only run on the creator's UI queue.
+    let vm = host_api::table().java_vm().unwrap();
+    std::thread::spawn(move || {
+        let env = vm.attach_current_thread().unwrap();
+        let looper = env.find_class(c"org/rudroid/runtime/CallerLooper");
+        assert!(env.call_static_boolean(looper, env.static_method(looper, c"begin", c"()Z").unwrap(), &[]));
+        let pad = env.find_class(c"com/unity3d/player/PlayAssetDeliveryUnityWrapper");
+        let get = env.static_method(pad, c"getInstance",
+            c"()Lcom/unity3d/player/PlayAssetDeliveryUnityWrapper;").unwrap();
+        let wrapper = env.call_static_object(pad, get, &[]);
+        let callback = env.alloc_object(env.find_class(c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks"));
+        let name = env.new_string_utf(c"WorkerPack");
+        env.call_void(wrapper, single, &[Arg::object(name), Arg::object(callback)]);
+        let inline = RESULTS.with(|results| results.take());
+        env.call_static_void(looper, env.static_method(looper, c"drain", c"()V").unwrap(), &[]);
+        env.call_static_void(looper, env.static_method(looper, c"finish", c"()V").unwrap(), &[]);
+        clean(env);
+        assert_eq!(vm.detach_current_thread(), 0);
+        assert!(inline.is_empty(), "PAD ran inline on the worker: {inline:?}");
+        RESULTS.with(|results| assert!(results.borrow().is_empty(), "PAD ran on the worker Looper"));
+    }).join().unwrap();
+    env.call_void(wrapper, batch, &[Arg::object(names), Arg::object(callback)]);
+    clean(env);
+    env.call_void(wrapper, single, &[Arg::object(installed), Arg::object(other)]);
+    clean(env);
+    // Core and ordinary listeners must not re-enter the caller during a query.
+    RESULTS.with(|results| assert!(results.borrow().is_empty(), "core results must stay queued"));
+    assert_eq!(LISTENERS.load(Ordering::SeqCst), 0, "listeners must stay queued");
+    // The queued jobs must retain the callbacks and names after the caller returns.
+    for local in [core, callback, class, other, string, installed, empty, missing, names] {
+        env.delete_local_ref(local);
+    }
+    let expected = vec![
+        ("WorkerPack".to_owned(), 8, -2),
+        ("UnityDataAssetPack".to_owned(), 4, 0),
+        ("UnityStreamingAssetsPack".to_owned(), 8, -2),
+        ("MissingPack".to_owned(), 8, -2),
+    ];
+    let ui = env.find_class(c"org/rudroid/runtime/UiThread");
+    env.call_static_void(ui, env.static_method(ui, c"drain", c"()V").unwrap(), &[]);
+    env.delete_local_ref(ui);
+    clean(env);
+    RESULTS.with(|results| assert_eq!(*results.borrow(), expected, "deliver exactly once"));
+    assert_eq!(LISTENERS.load(Ordering::SeqCst), 1);
+}
+
 fn statfs_contract(env: JniEnv) {
     let class=env.find_class(c"android/os/StatFs");
     let init=env.method(class,c"<init>",c"(Ljava/lang/String;)V").unwrap();
@@ -426,7 +511,11 @@ fn configured_storage_paths_and_owners_survive_both_profile_bridges() {
     for profile in ["unity_2021_3", "unity_6"] {
         let fixture = root.join(profile);
         std::fs::create_dir(&fixture).unwrap();
-        std::fs::create_dir(fixture.join("gamedata")).unwrap();
+        let packs = fixture.join("gamedata/assetpacks");
+        let aa = packs.join("UnityDataAssetPack/assets/aa");
+        std::fs::create_dir_all(&aa).unwrap();
+        std::fs::write(aa.join("settings.json"), b"{}").unwrap();
+        std::fs::create_dir_all(packs.join("UnityStreamingAssetsPack/assets")).unwrap();
         if profile == "unity_6" {
             for name in ["obb 一", "obb 二"] {
                 std::fs::create_dir(fixture.join(name)).unwrap();
@@ -459,6 +548,9 @@ fn production_profiles_share_java_services_with_their_own_signatures() {
     });
     host_api::install_config(config).unwrap();
     let host = host_api::table();
+    if storage_root.is_some() {
+        assert!(host.enable_asset_packs());
+    }
     let names = [
         "libplatform_log_stderr.so".to_owned(),
         "libreply_catalog.so".to_owned(),
@@ -537,10 +629,10 @@ fn production_profiles_share_java_services_with_their_own_signatures() {
         env.get_static_field_id(player_class, c"currentActivity", c"Landroid/app/Activity;"),
     );
     assert!(!activity.is_null());
-    if let Some(root) = storage_root {
-        storage_contract(env, activity, &root);
-        obb_storage_contract(env, activity, &root, legacy);
-        android_id_contract::check(env, activity, &root);
+    if let Some(ref root) = storage_root {
+        storage_contract(env, activity, root);
+        obb_storage_contract(env, activity, root, legacy);
+        android_id_contract::check(env, activity, root);
         assert_eq!(host.java_vm().unwrap().get_env(0x10006).unwrap().as_raw(), env.as_raw(),
             "the Android ID source must retain the caller's attached thread");
     }
@@ -736,6 +828,10 @@ fn production_profiles_share_java_services_with_their_own_signatures() {
     let missing = env.method(pad, c"playCoreApiMissing", c"()Z").unwrap();
     assert_eq!(env.call_boolean(wrapper, missing, &[]), legacy);
     clean(env);
+
+    if storage_root.is_some() {
+        pad_status_contract(env, pad, wrapper);
+    }
 
     let reflection = env.find_class(c"com/unity3d/player/ReflectionHelper");
     let field = env.call_static_object(

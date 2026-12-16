@@ -302,11 +302,13 @@ extern "C" fn discard_listener(_env:JniEnv,_object:JObject,_listener:JObject){}
 // bookkeeping has nothing to remove here, matching the reference host.
 extern "C" fn retain_local_pack(_env:JniEnv,_object:JObject,_pack:JObject){}
 
+const CORE_PACK_CALLBACK: &CStr = c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks";
+
 // Unity's own status listener forwards one native result per pack. This is
 // an installed-file query; it neither grants DLC ownership nor downloads data.
 extern "C" fn core_pack_status(env:JniEnv,callback:JObject,_bytes:i64,names:JObject,states:JObject,errors:JObject){
     rudroid_common::diagnostic!("[PAD] core status delivery");
-    let class = env.find_class(c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks");
+    let class = env.find_class(CORE_PACK_CALLBACK);
     let method = env.method(class, c"nativeStatusQueryResult", c"(Ljava/lang/String;II)V");
     let count = env.get_array_length(names).min(env.get_array_length(states)).min(env.get_array_length(errors));
     for i in 0..count {
@@ -429,7 +431,7 @@ pub fn register_6(env:JniEnv,api:&rudroid_common::host_api::HostApiV0)->i32 {reg
 pub fn register_2021(env:JniEnv,api:&rudroid_common::host_api::HostApiV0)->i32 {register(env,api,true)}
 fn register(env: JniEnv,api:&rudroid_common::host_api::HostApiV0,legacy:bool) -> i32 {
     let _=HOST.set(*api);
-    if rudroid_common::jni_abi::declare_superclass(env,c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks",c"com/unity3d/player/IAssetPackManagerStatusQueryCallback")!=0{return -1;}
+    if rudroid_common::jni_abi::declare_superclass(env,CORE_PACK_CALLBACK,c"com/unity3d/player/IAssetPackManagerStatusQueryCallback")!=0{return -1;}
     if rudroid_common::jni_abi::declare_superclass(env,PACK_QUERY,c"java/lang/Runnable")!=0{return -1;}
     for name in [c"names",c"callback"]{if declare_field(env,PACK_QUERY,name,c"Ljava/lang/Object;",false)!=0{return -1;}}
     if rudroid_common::jni_abi::declare_superclass(env,PROXY,c"org/rudroid/runtime/JavaProxy")!=0{return -1;}
@@ -483,7 +485,7 @@ fn natives(legacy:bool) -> Vec<(&'static CStr, Vec<Native>)> {
         (c"com/unity3d/player/ReflectionHelper",vec![Native::new0(c"endUnityLaunch",c"()V",empty),Native::new2(c"getConstructorID",c"(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Constructor;",constructor),Native::new4(c"getMethodID",c"(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Method;",reflected_method),Native::new4(c"getFieldID",c"(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Field;",reflected_field),Native::new1(c"getFieldSignature",c"(Ljava/lang/reflect/Field;)Ljava/lang/String;",field_signature),Native::new3(c"newProxyInstance",c"(Lcom/unity3d/player/UnityPlayer;JLjava/lang/Class;)Ljava/lang/Object;",reflection_proxy),Native::new3(c"newProxyInstance",c"(Lcom/unity3d/player/UnityPlayer;J[Ljava/lang/Class;)Ljava/lang/Object;",reflection_proxy_array),Native::new2(c"createInvocationError",c"(JZ)Ljava/lang/Object;",invocation_error)]),
         (c"java/lang/Runnable",vec![Native::new0(c"run",c"()V",empty)]),
         (PROXY,vec![Native::new0(c"run",c"()V",proxy_run),Native::new1(c"handleMessage",c"(Landroid/os/Message;)Z",proxy_message),Native::new1(c"doFrame",c"(J)V",proxy_frame)]),
-        (c"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks",vec![Native::new0(c"<init>",c"()V",empty),Native::new4(c"onStatusResult",c"(J[Ljava/lang/String;[I[I)V",core_pack_status)]),
+        (CORE_PACK_CALLBACK,vec![Native::new0(c"<init>",c"()V",empty),Native::new4(c"onStatusResult",c"(J[Ljava/lang/String;[I[I)V",core_pack_status)]),
         (c"com/unity3d/player/IAssetPackManagerStatusQueryCallback",vec![Native::new4(c"onStatusResult",c"(J[Ljava/lang/String;[I[I)V",core_pack_status)]),
         (c"com/unity3d/player/PlayAssetDeliveryUnityWrapper",vec![
             Native::new2(c"init",c"(Lcom/unity3d/player/UnityPlayer;Landroid/content/Context;)Lcom/unity3d/player/PlayAssetDeliveryUnityWrapper;",wrapper),

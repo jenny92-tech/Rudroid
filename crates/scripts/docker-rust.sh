@@ -5,13 +5,13 @@
 set -euo pipefail
 
 usage() {
-    echo 'Usage: bash crates/scripts/docker-rust.sh {build|test|check|evdev|proc-memory-asm|handheld-memory} [--release | --debug] [--thin-lto] [--diag-probes] [--pgo-generate | --pgo-use <profdata>] [--sdl | --vulkan | --portable-wayland | --malisx2 [--driver-only]] [-- <cargo args>] (default: Release)' >&2
+    echo 'Usage: bash crates/scripts/docker-rust.sh {build|test|check|evdev|proc-memory-asm|handheld-memory|web-config} [--release | --debug] [--thin-lto] [--diag-probes] [--pgo-generate | --pgo-use <profdata>] [--sdl | --vulkan | --portable-wayland | --malisx2 [--driver-only]] [-- <cargo args>] (default: Release)' >&2
     exit 2
 }
 [ "$#" -gt 0 ] || usage
 action="$1"; shift
-case "$action" in evdev|proc-memory-asm|handheld-memory) [ "$#" = 0 ] || usage ;; esac
-case "$action" in build|test|check|evdev|proc-memory-asm|handheld-memory) ;; *) usage ;; esac
+case "$action" in evdev|proc-memory-asm|handheld-memory|web-config) [ "$#" = 0 ] || usage ;; esac
+case "$action" in build|test|check|evdev|proc-memory-asm|handheld-memory|web-config) ;; *) usage ;; esac
 args=(--locked)
 features=''
 sdl=0
@@ -140,6 +140,7 @@ fi
 # Reuse the existing writable target mount; no new volume or container layer.
 mkdir -p "$cache/target/mesa-shader-cache"
 command=(cargo "$action")
+if [ "$action" = web-config ]; then command=(cargo build --locked --release -p rudroid-unity-web-config); args=(); fi
 if [ "$action" = build ]; then command=(bash scripts/build-kit.sh); fi
 if [ "$action" = build ] && [ "$vulkan" = 1 ]; then command=(bash scripts/vulkan-kit.sh); fi
 if [ "$driver_only" = 1 ]; then command=(bash scripts/malisx2-kit.sh); args=(); fi

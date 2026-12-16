@@ -156,6 +156,27 @@ pub(crate) fn register(env: JniEnv) -> i32 {
             }
         }
     }
+    // Even the native NDK path queries these Java constants before accepting
+    // decoded buffers. A missing field sends Unity to the Surface-only path.
+    let codec = c"android/media/MediaCodecInfo$CodecCapabilities";
+    for (name, value) in [
+        (c"COLOR_FormatYUV420Planar", 19),
+        (c"COLOR_FormatYUV420PackedPlanar", 20),
+        (c"COLOR_FormatYUV420SemiPlanar", 21),
+        (c"COLOR_FormatYUV420PackedSemiPlanar", 39),
+        (c"COLOR_FormatYUV420Flexible", 0x7f42_0888),
+        (c"COLOR_FormatSurface", 0x7f00_0789),
+    ] {
+        if declare_field(env, codec, name, c"I", true) != 0 {
+            return -1;
+        }
+        let class = env.find_class(codec);
+        env.set_static_int_field(class, env.get_static_field_id(class, name, c"I"), value);
+        crate::preferences::delete(env, class);
+        if env.exception_check() {
+            return -1;
+        }
+    }
     let configuration_class = env.find_class(c"android/content/res/Configuration");
     for name in [c"KEYBOARD_QWERTY", c"HARDKEYBOARDHIDDEN_YES"] {
         env.set_static_int_field(
