@@ -54,8 +54,16 @@ BASE_CAPABILITIES = (
     "sdk_levelplay",
 )
 
+GAMEPATCH_CAPABILITIES = (
+    "hollow_knight_viewport",
+    "silksong_unity6",
+    "soul_knight",
+    "terraria_android",
+    "vampire_survivors",
+)
+
 OPTIONAL_DEV_CAPABILITIES = ("plugin_lua",)
-RELEASE_CAPABILITIES = BASE_CAPABILITIES + OPTIONAL_DEV_CAPABILITIES
+RELEASE_CAPABILITIES = BASE_CAPABILITIES + GAMEPATCH_CAPABILITIES + OPTIONAL_DEV_CAPABILITIES
 
 KIT_HASH_RE = re.compile(r"rust-kit-([0-9a-f]{16})(?:-ci-([0-9A-Za-z._-]{1,64}))?")
 
