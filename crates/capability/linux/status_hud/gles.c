@@ -22,13 +22,15 @@ static struct {
     GL_PROCS(FIELD)
     GLuint texture, fbo;
     unsigned width, height;
+    size_t cap;
     uint8_t *pixels;
-    int ready,metrics;
+    int ready,metrics,keyboard;
 } gl;
 
 int portkit_gles_init(PortkitGlProc get) {
     free(gl.pixels);
     memset(&gl, 0, sizeof gl);
+    dm_linux_status_hud_invalidate();
 #ifdef PORTKIT_KEYBOARD
     portkit_keyboard_ready(0);
     if (!get) return 0;
@@ -53,7 +55,7 @@ int portkit_gles_init(PortkitGlProc get) {
 
 // Upload only on text/size changes. A bound pixel unpack buffer would turn
 // the CPU pointer into an offset. Preserve all 2D unpack state we change.
-static int upload(int resize) {
+static int upload(int resize, unsigned w, unsigned h) {
     GLint texture, buffer, row, x, y, alignment;
     gl.glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
     gl.glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &buffer);
@@ -68,12 +70,12 @@ static int upload(int resize) {
     gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     gl.glBindTexture(GL_TEXTURE_2D, gl.texture);
     if (resize) {
-        gl.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, gl.width, gl.height, 0,
+        gl.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0,
                         GL_RGBA, GL_UNSIGNED_BYTE, gl.pixels);
         gl.glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                   GL_TEXTURE_2D, gl.texture, 0);
     } else {
-        gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, gl.width, gl.height,
+        gl.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h,
                            GL_RGBA, GL_UNSIGNED_BYTE, gl.pixels);
     }
     gl.glBindTexture(GL_TEXTURE_2D, texture);
@@ -102,26 +104,33 @@ void portkit_gles_draw(unsigned width, unsigned height, uint64_t frame, int defa
 #ifdef PORTKIT_KEYBOARD
     int keyboard=portkit_keyboard_rect(width,height,&r);
     if (!keyboard && !gl.metrics) {
-        free(gl.pixels);gl.pixels=NULL;gl.width=gl.height=0;
+        free(gl.pixels);gl.pixels=NULL;gl.cap=0;gl.width=gl.height=0;gl.keyboard=0;
+        dm_linux_status_hud_invalidate();
         return;
     }
     if (!keyboard)
+#else
+    int keyboard = 0;
 #endif
     if (!dm_linux_status_hud_rect(width, height, &r)) return;
     int resize = r.width != gl.width || r.height != gl.height;
-    if (resize) {
-        uint8_t *p = realloc(gl.pixels, (size_t)r.width * r.height * 4);
+    int switched = gl.keyboard != keyboard;
+    size_t need = (size_t)r.width * r.height * 4;
+    if (need > gl.cap || !gl.pixels) {
+        uint8_t *p = realloc(gl.pixels, need);
         if (!p) { disable_blit(); return; }
         gl.pixels = p;
-        gl.width = r.width;
-        gl.height = r.height;
+        gl.cap = need;
+        dm_linux_status_hud_invalidate();
+    } else if (switched) {
+        dm_linux_status_hud_invalidate();
     }
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) return;
     uint64_t ns = (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
     int dirty =
 #ifdef PORTKIT_KEYBOARD
-        keyboard ? portkit_keyboard_paint(gl.pixels,r.width,r.height,0,resize) :
+        keyboard ? portkit_keyboard_paint(gl.pixels,r.width,r.height,0,resize || switched) :
 #endif
         dm_linux_status_hud_pixels(gl.pixels, r.width, r.height, 0, ns, frame);
     if (dirty<0) return;
@@ -147,7 +156,15 @@ void portkit_gles_draw(unsigned width, unsigned height, uint64_t frame, int defa
         }
     }
     gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, gl.fbo);
-    if ((dirty || resize) && !upload(resize)) disable_blit();
+    if (dirty || resize || switched) {
+        if (!upload(resize, r.width, r.height)) {
+            disable_blit();
+        } else {
+            gl.width = r.width;
+            gl.height = r.height;
+            gl.keyboard = keyboard;
+        }
+    }
     if (gl.ready) {
         GLboolean scissor = !default_state && gl.glIsEnabled(GL_SCISSOR_TEST);
         if (scissor) gl.glDisable(GL_SCISSOR_TEST);

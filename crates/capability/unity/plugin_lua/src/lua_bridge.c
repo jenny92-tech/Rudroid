@@ -81,6 +81,7 @@ typedef struct RudroidLuaVm {
     lua_State *L;
     size_t used_bytes;
     size_t max_bytes;
+    int32_t budget_exceeded;
     RudroidLuaHostCallbacks host;
 } RudroidLuaVm;
 
@@ -117,15 +118,21 @@ static void *bounded_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
     return next;
 }
 
-static void instruction_limit_hook(lua_State *L, lua_Debug *ar) {
-    (void)ar;
-    luaL_error(L, "lua instruction budget exceeded");
-}
-
 static RudroidLuaVm *get_vm(lua_State *L) {
     void *ud = NULL;
     (void)lua_getallocf(L, &ud);
     return (RudroidLuaVm *)ud;
+}
+
+static void instruction_limit_hook(lua_State *L, lua_Debug *ar) {
+    (void)ar;
+    RudroidLuaVm *vm = get_vm(L);
+    if (vm != NULL) {
+        vm->budget_exceeded = 1;
+    }
+    /* Re-arm with count=1 so scripts cannot bypass the budget by catching the error in pcall(). */
+    lua_sethook(L, instruction_limit_hook, LUA_MASKCOUNT, 1);
+    luaL_error(L, "lua instruction budget exceeded");
 }
 
 static void write_err(char *buf, size_t cap, const char *msg) {
@@ -144,22 +151,52 @@ static void write_err(char *buf, size_t cap, const char *msg) {
     buf[len] = '\0';
 }
 
-/* ---- rudroid.log ---- */
-static int l_log_info(lua_State *L) {
-    RudroidLuaVm *vm = get_vm(L);
-    const char *msg = luaL_checkstring(L, 1);
-    if (vm && vm->host.log_info) {
-        vm->host.log_info(vm->host.user, msg);
+/* Read top-of-stack error message without triggering any Lua allocation outside lua_pcall. */
+static void write_lua_err_noalloc(lua_State *L, char *buf, size_t cap, const char *fallback) {
+    if (lua_gettop(L) > 0 && lua_type(L, -1) == LUA_TSTRING) {
+        write_err(buf, cap, lua_tostring(L, -1));
+    } else {
+        write_err(buf, cap, fallback);
     }
+}
+
+/* ---- rudroid.log & print ---- */
+static void log_formatted_args(lua_State *L, int is_error) {
+    RudroidLuaVm *vm = get_vm(L);
+    int n = lua_gettop(L);
+    char buf[1024];
+    size_t pos = 0;
+    for (int i = 1; i <= n && pos + 1 < sizeof(buf); ++i) {
+        if (i > 1 && pos + 1 < sizeof(buf)) {
+            buf[pos++] = '\t';
+        }
+        size_t len = 0;
+        const char *s = luaL_tolstring(L, i, &len);
+        if (s != NULL && len > 0) {
+            size_t avail = sizeof(buf) - 1 - pos;
+            size_t copy = (len < avail) ? len : avail;
+            memcpy(buf + pos, s, copy);
+            pos += copy;
+        }
+        lua_pop(L, 1);
+    }
+    buf[pos] = '\0';
+    if (vm != NULL) {
+        if (is_error && vm->host.log_error) {
+            vm->host.log_error(vm->host.user, buf);
+        } else if (!is_error && vm->host.log_info) {
+            vm->host.log_info(vm->host.user, buf);
+        }
+    }
+}
+
+static int l_log_info(lua_State *L) {
+    log_formatted_args(L, 0);
     return 0;
 }
 
 static int l_log_error(lua_State *L) {
-    RudroidLuaVm *vm = get_vm(L);
-    const char *msg = luaL_checkstring(L, 1);
-    if (vm && vm->host.log_error) {
-        vm->host.log_error(vm->host.user, msg);
-    }
+    log_formatted_args(L, 1);
     return 0;
 }
 
@@ -191,14 +228,15 @@ static int l_get_target_fps(lua_State *L) {
 }
 
 /* ---- rudroid.unity ---- */
-static const char *opt_str_field(lua_State *L, int idx, const char *key, const char *def) {
-    const char *res = def;
+/* Fetches an optional pure-string table field and KEEPS it anchored on the Lua stack so GC
+ * cannot collect the returned pointer before the caller finishes using it. */
+static const char *push_opt_str_field(lua_State *L, int idx, const char *key, const char *def) {
     lua_getfield(L, idx, key);
-    if (lua_isstring(L, -1)) {
-        res = lua_tostring(L, -1);
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        return lua_tostring(L, -1);
     }
     lua_pop(L, 1);
-    return res;
+    return def;
 }
 
 static int32_t opt_i32_field(lua_State *L, int idx, const char *key, int32_t def) {
@@ -206,6 +244,11 @@ static int32_t opt_i32_field(lua_State *L, int idx, const char *key, int32_t def
     lua_getfield(L, idx, key);
     if (lua_isinteger(L, -1)) {
         res = (int32_t)lua_tointeger(L, -1);
+    } else if (lua_type(L, -1) == LUA_TNUMBER) {
+        double v = (double)lua_tonumber(L, -1);
+        if (v == (double)(int32_t)v) {
+            res = (int32_t)v;
+        }
     }
     lua_pop(L, 1);
     return res;
@@ -216,6 +259,11 @@ static int64_t opt_i64_field(lua_State *L, int idx, const char *key, int64_t def
     lua_getfield(L, idx, key);
     if (lua_isinteger(L, -1)) {
         res = (int64_t)lua_tointeger(L, -1);
+    } else if (lua_type(L, -1) == LUA_TNUMBER) {
+        double v = (double)lua_tonumber(L, -1);
+        if (v == (double)(int64_t)v) {
+            res = (int64_t)v;
+        }
     }
     lua_pop(L, 1);
     return res;
@@ -258,26 +306,38 @@ static int l_unity_rule(lua_State *L) {
     if (!vm || !vm->host.register_rule) {
         return luaL_error(L, "rule host unavailable");
     }
+    luaL_checkstack(L, 24, "unity.rule string anchors");
+    int base_top = lua_gettop(L);
 
     RudroidLuaRuleC rule;
     memset(&rule, 0, sizeof(rule));
-    rule.id = opt_str_field(L, 1, "id", "");
-    rule.assembly = opt_str_field(L, 1, "assembly", "Assembly-CSharp");
-    rule.ns = opt_str_field(L, 1, "namespace", "");
-    rule.class_name = opt_str_field(L, 1, "class", "");
-    rule.method = opt_str_field(L, 1, "method", "");
+    rule.id = push_opt_str_field(L, 1, "id", "");
+    rule.assembly = push_opt_str_field(L, 1, "assembly", "Assembly-CSharp");
+    rule.ns = push_opt_str_field(L, 1, "namespace", "");
+    rule.class_name = push_opt_str_field(L, 1, "class", "");
+    rule.method = push_opt_str_field(L, 1, "method", "");
     rule.argc = opt_i32_field(L, 1, "argc", 0);
     rule.arg = opt_i32_field(L, 1, "arg", -1);
-    rule.field_name = opt_str_field(L, 1, "field_name", "");
-    if (rule.field_name[0] == '\0') {
-        rule.field_name = opt_str_field(L, 1, "field", "");
-    }
+    rule.field_name = push_opt_str_field(L, 1, "field_name", "");
     rule.field_offset = opt_i64_field(L, 1, "field_offset", -1);
-    rule.src_field_name = opt_str_field(L, 1, "src_field_name", "");
+    if (rule.field_name[0] == '\0') {
+        /* Allow `field = "name"` OR numeric `field = 0x2c` without coercing numbers to strings. */
+        lua_getfield(L, 1, "field");
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            rule.field_name = lua_tostring(L, -1);
+            /* Keep anchored on stack. */
+        } else {
+            if (rule.field_offset < 0 && lua_isinteger(L, -1)) {
+                rule.field_offset = (int64_t)lua_tointeger(L, -1);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    rule.src_field_name = push_opt_str_field(L, 1, "src_field_name", "");
     rule.src_field_offset = opt_i64_field(L, 1, "src_field_offset", -1);
-    rule.field_type = opt_str_field(L, 1, "type", "auto");
-    rule.match_string = opt_str_field(L, 1, "match_string", "");
-    rule.fallback_string = opt_str_field(L, 1, "fallback_string", "");
+    rule.field_type = push_opt_str_field(L, 1, "type", "auto");
+    rule.match_string = push_opt_str_field(L, 1, "match_string", "");
+    rule.fallback_string = push_opt_str_field(L, 1, "fallback_string", "");
 
     /* Optional HFA float array (`hfa = {0, 0, 1, 1}` or `hfa_values = {...}`). */
     lua_getfield(L, 1, "hfa");
@@ -287,13 +347,14 @@ static int l_unity_rule(lua_State *L) {
     }
     if (lua_istable(L, -1)) {
         lua_Integer n = luaL_len(L, -1);
-        if (n > 4) {
-            n = 4;
+        if (n < 1 || n > 4) {
+            lua_settop(L, base_top);
+            return luaL_error(L, "hfa table must contain 1..=4 floats");
         }
         for (lua_Integer i = 1; i <= n; ++i) {
             lua_geti(L, -1, i);
             if (!lua_isnumber(L, -1)) {
-                lua_pop(L, 2);
+                lua_settop(L, base_top);
                 return luaL_error(L, "hfa values must be numeric");
             }
             rule.hfa_values[i - 1] = (float)lua_tonumber(L, -1);
@@ -308,20 +369,27 @@ static int l_unity_rule(lua_State *L) {
     if (!has_val) {
         rule.value = opt_f64_field(L, 1, "setval", 0.0, &has_val);
     }
-    rule.multiplier = opt_f64_field(L, 1, "mult", 1.0, NULL);
+    int has_mult = 0;
+    rule.multiplier = opt_f64_field(L, 1, "mult", 1.0, &has_mult);
     int has_expected = 0;
     rule.expected = opt_f64_field(L, 1, "expected", 0.0, &has_expected);
     rule.has_expected = has_expected;
     rule.restore_after_call = opt_bool_field(L, 1, "restore_after_call", 0);
 
-    const char *mode = opt_str_field(L, 1, "mode", "");
+    const char *mode = push_opt_str_field(L, 1, "mode", "");
     if (mode[0] == '\0') {
         if (rule.hfa_len > 0) {
             mode = "set_hfa";
         } else if (rule.match_string[0] != '\0' && rule.fallback_string[0] != '\0') {
             mode = "string_fallback";
         } else if (rule.field_name[0] != '\0' || rule.field_offset >= 0) {
-            mode = (rule.restore_after_call || rule.has_expected) ? "temp_override" : "freeze";
+            if (rule.restore_after_call || rule.has_expected) {
+                mode = "temp_override";
+            } else if (has_mult && !has_val) {
+                mode = "scale";
+            } else {
+                mode = "freeze";
+            }
         } else {
             mode = "trace";
         }
@@ -331,6 +399,7 @@ static int l_unity_rule(lua_State *L) {
     char err[256];
     err[0] = '\0';
     int32_t rc = vm->host.register_rule(vm->host.user, &rule, err, sizeof(err));
+    lua_settop(L, base_top);
     if (rc != 0) {
         return luaL_error(L, "unity.rule rejected: %s", err[0] ? err : "invalid rule");
     }
@@ -375,15 +444,17 @@ static int l_unity_hook(lua_State *L) {
     if (!vm || !vm->host.register_hook) {
         return luaL_error(L, "unity.hook host unavailable");
     }
+    luaL_checkstack(L, 12, "unity.hook string anchors");
+    int base_top = lua_gettop(L);
 
     RudroidLuaHookC hook;
     memset(&hook, 0, sizeof(hook));
-    hook.assembly = opt_str_field(L, 1, "assembly", "Assembly-CSharp");
-    hook.ns = opt_str_field(L, 1, "namespace", "");
-    hook.class_name = opt_str_field(L, 1, "class", "");
-    hook.method = opt_str_field(L, 1, "method", "");
+    hook.assembly = push_opt_str_field(L, 1, "assembly", "Assembly-CSharp");
+    hook.ns = push_opt_str_field(L, 1, "namespace", "");
+    hook.class_name = push_opt_str_field(L, 1, "class", "");
+    hook.method = push_opt_str_field(L, 1, "method", "");
     hook.argc = opt_i32_field(L, 1, "argc", 0);
-    const char *phase = opt_str_field(L, 1, "phase", "before");
+    const char *phase = push_opt_str_field(L, 1, "phase", "before");
     if (strcmp(phase, "after") == 0) {
         hook.before = 0;
         hook.after = 1;
@@ -399,7 +470,9 @@ static int l_unity_hook(lua_State *L) {
 
     char err[256];
     err[0] = '\0';
-    if (vm->host.register_hook(vm->host.user, &hook, err, sizeof(err)) != 0) {
+    int32_t rc = vm->host.register_hook(vm->host.user, &hook, err, sizeof(err));
+    lua_settop(L, base_top);
+    if (rc != 0) {
         luaL_unref(L, LUA_REGISTRYINDEX, hook.func_ref);
         return luaL_error(L, "unity.hook rejected: %s", err[0] ? err : "invalid hook");
     }
@@ -543,6 +616,34 @@ size_t rudroid_lua_used_bytes(const RudroidLuaVm *vm) {
     return (vm != NULL) ? vm->used_bytes : 0;
 }
 
+typedef struct ProtectedCallArgs {
+    int32_t func_ref;
+    const char *scene_name;
+    const char *phase_str;
+} ProtectedCallArgs;
+
+/* Executes callback lookup, argument table/string allocation, and lua_call strictly inside
+ * lua_pcall so OOM never hits Lua's default panic handler (abort). */
+static int protected_call_ref(lua_State *L) {
+    const ProtectedCallArgs *args = (const ProtectedCallArgs *)lua_touserdata(L, 1);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, args->func_ref);
+    if (!lua_isfunction(L, -1)) {
+        return luaL_error(L, "invalid lua callback ref");
+    }
+    int nargs = 0;
+    if (args->scene_name != NULL) {
+        lua_newtable(L);
+        lua_pushstring(L, args->scene_name);
+        lua_setfield(L, -2, "name");
+        nargs = 1;
+    } else if (args->phase_str != NULL) {
+        lua_pushstring(L, args->phase_str);
+        nargs = 1;
+    }
+    lua_call(L, nargs, 0);
+    return 0;
+}
+
 int32_t rudroid_lua_run_chunk(
     RudroidLuaVm *vm,
     const char *chunk_name,
@@ -558,9 +659,10 @@ int32_t rudroid_lua_run_chunk(
     }
     lua_State *L = vm->L;
     int top = lua_gettop(L);
+    vm->budget_exceeded = 0;
     int load_rc = luaL_loadbufferx(L, src, src_len, chunk_name ? chunk_name : "plugin.lua", "t");
     if (load_rc != LUA_OK) {
-        write_err(err_buf, err_cap, lua_tostring(L, -1));
+        write_lua_err_noalloc(L, err_buf, err_cap, "lua chunk load failed");
         lua_settop(L, top);
         return -2;
     }
@@ -569,8 +671,13 @@ int32_t rudroid_lua_run_chunk(
     }
     int call_rc = lua_pcall(L, 0, 0, 0);
     lua_sethook(L, NULL, 0, 0);
-    if (call_rc != LUA_OK) {
-        write_err(err_buf, err_cap, lua_tostring(L, -1));
+    if (call_rc != LUA_OK || vm->budget_exceeded) {
+        write_lua_err_noalloc(
+            L,
+            err_buf,
+            err_cap,
+            vm->budget_exceeded ? "lua instruction budget exceeded" : "lua execution failed"
+        );
         lua_settop(L, top);
         return -3;
     }
@@ -593,29 +700,25 @@ int32_t rudroid_lua_call_ref(
     }
     lua_State *L = vm->L;
     int top = lua_gettop(L);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, func_ref);
-    if (!lua_isfunction(L, -1)) {
-        write_err(err_buf, err_cap, "invalid lua callback ref");
-        lua_settop(L, top);
-        return -2;
-    }
-    int nargs = 0;
-    if (scene_name != NULL) {
-        lua_newtable(L);
-        lua_pushstring(L, scene_name);
-        lua_setfield(L, -2, "name");
-        nargs = 1;
-    } else if (phase_str != NULL) {
-        lua_pushstring(L, phase_str);
-        nargs = 1;
-    }
+    vm->budget_exceeded = 0;
+    ProtectedCallArgs args;
+    args.func_ref = func_ref;
+    args.scene_name = scene_name;
+    args.phase_str = phase_str;
+    lua_pushcfunction(L, protected_call_ref);
+    lua_pushlightuserdata(L, &args);
     if (max_instructions > 0) {
         lua_sethook(L, instruction_limit_hook, LUA_MASKCOUNT, (int)max_instructions);
     }
-    int call_rc = lua_pcall(L, nargs, 0, 0);
+    int call_rc = lua_pcall(L, 1, 0, 0);
     lua_sethook(L, NULL, 0, 0);
-    if (call_rc != LUA_OK) {
-        write_err(err_buf, err_cap, lua_tostring(L, -1));
+    if (call_rc != LUA_OK || vm->budget_exceeded) {
+        write_lua_err_noalloc(
+            L,
+            err_buf,
+            err_cap,
+            vm->budget_exceeded ? "lua instruction budget exceeded" : "lua callback failed"
+        );
         lua_settop(L, top);
         return -3;
     }

@@ -48,7 +48,7 @@ int portkit_keyboard_rect(unsigned w,unsigned h,DmLinuxHudRect *r){
     int mode=portkit_keyboard_visible();
     if(!mode||w<160||h<100)return 0;
     r->width=w>1280?1280:w;
-    if(r->width>h*9/5)r->width=h*9/5;
+    if(r->width>h*16/9)r->width=h*16/9;
     r->height=r->width*9/16;
     r->x=(w-r->width)/2;r->y=(h-r->height)/2;
     return 1;
@@ -107,11 +107,14 @@ int portkit_keyboard_paint(uint8_t *pixels,unsigned w,unsigned h,int bgra,int fo
 #endif
     pthread_mutex_unlock(&lock);
     struct canvas c={pixels,w,h,bgra};
+    if(w<16||h<16)return 0;
     const unsigned ink=0x16332f,accent=0x096c60,paper=0xfafffd,mint=0xdbeae4;
     unsigned pad=w/60,inner=w-2*pad,small=(w+100)/215,large=(h+40)/84;
     unsigned controls=(w+100)/310;
+    if(!small)small=1;
     if(!controls)controls=1;
     if(!large)large=1;
+    if(inner<6*small)return 0;
     unsigned cols=10,top=h/4,area=h-top-pad,grid=edge(area,4,5);
     box(c,0,0,w,h,0xe8f1ec);
     const char *hint="HOLD L2 123   R2 SHIFT   SELECT SHOW/HIDE   B BACK";

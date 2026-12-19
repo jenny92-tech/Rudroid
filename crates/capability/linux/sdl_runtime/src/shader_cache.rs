@@ -397,7 +397,7 @@ impl Corpus {
     }
 
     pub fn save_file(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("create corpus dir {}: {e}", parent.display()))?;
         }

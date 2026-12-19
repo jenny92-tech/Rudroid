@@ -24,6 +24,7 @@ pub(super) struct State {
     shaders: HashMap<(u64, u32), Shader>,
     programs: HashMap<(u64, u32), bool>,
     program_meta: HashMap<(u64, u32), ProgramMeta>,
+    program_meta_overflow: bool,
 }
 impl State {
     fn serial(&mut self) -> u64 {
@@ -119,6 +120,7 @@ impl State {
     }
     pub fn bind_attrib_location(&mut self, context: usize, program: u32, index: u32, name: String) {
         if name.is_empty() || name.len() > 256 {
+            self.mark_program_uncacheable(context, program);
             return;
         }
         self.ensure(context);
@@ -130,6 +132,8 @@ impl State {
             } else {
                 meta.uncacheable = true;
             }
+        } else {
+            self.program_meta_overflow = true;
         }
     }
     pub fn mark_program_uncacheable(&mut self, context: usize, program: u32) {
@@ -137,6 +141,8 @@ impl State {
         let key = (self.group(context), program);
         if self.program_meta.len() < 4096 || self.program_meta.contains_key(&key) {
             self.program_meta.entry(key).or_default().uncacheable = true;
+        } else {
+            self.program_meta_overflow = true;
         }
     }
     pub fn program_source(
@@ -162,6 +168,7 @@ impl State {
                     index: *index,
                 })
                 .collect(),
+            None if self.program_meta_overflow => return None,
             None => Vec::new(),
         };
         let mut stages = Vec::with_capacity(attached.len());

@@ -84,7 +84,20 @@ fn stripped_probe_follows_thunk_and_distinguishes_u32_and_pointer_width() {
         Some(GcHandleAbi::PointerWidth)
     );
 
-    // 3. Missing export returns None.
+    // 3. U32 using ONLY `lsr w9, w0, #3` followed by `ldr x0, [x8]; cbz x0, +8; ret`
+    //    must classify as U32 (not PointerWidth) and stop scanning after x0 is clobbered.
+    let mut u32_lsr_only = [0xd503_201fu32; 16];
+    u32_lsr_only[0] = 0x5303_7c09; // lsr w9, w0, #3
+    u32_lsr_only[1] = 0xf940_0100; // ldr x0, [x8]  (clobbers x0 with return value!)
+    u32_lsr_only[2] = 0xb400_0040; // cbz x0, +8    (must NOT count as PointerWidth!)
+    u32_lsr_only[3] = 0xd65f_03c0; // ret
+    let base3 = u32_lsr_only.as_ptr() as usize;
+    assert_eq!(
+        stripped_gc_handle_abi(base3, [Some(base3), Some(base3), Some(base3)]),
+        Some(GcHandleAbi::U32)
+    );
+
+    // 4. Missing export returns None.
     assert_eq!(stripped_gc_handle_abi(base, [Some(base), None, Some(base)]), None);
 }
 

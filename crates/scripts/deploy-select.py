@@ -11,7 +11,7 @@
 
 The kit is built once; deployment copies. This script takes a build output
 dir (e.g. `crates/target/docker-linux-arm64/target/release`), a destination run dir and a list of
-capability ids (C++-style plugin ids, see crates/docs/MIGRATION-MAP.md) and copies
+capability ids (C++-style plugin ids, see crates/docs/SUPPORT.md) and copies
 the matching dynamic libraries. It never compiles anything.
 
 Usage:
@@ -89,7 +89,7 @@ KIT_ID_RE = re.compile(rb"rust-kit-[0-9a-f]{16}(?:-ci-[0-9A-Za-z._-]{1,64})?")
 
 # Ids whose build artifact name differs from the deployed `lib<id>.<ext>`
 # convention. Keys are capability ids (descriptor ids, see
-# crates/docs/MIGRATION-MAP.md); values are the crate lib names in the build dir.
+# crates/docs/SUPPORT.md); values are the crate lib names in the build dir.
 ID_ARTIFACT_ALIASES = {
     "reply_catalog": "rudroid_android_reply_catalog",
 }
@@ -274,7 +274,7 @@ def deploy(args: argparse.Namespace, ids: list[str]) -> int:
             "no built artifact for capability id(s): "
             + ", ".join(missing)
             + f" — looked for lib<id>.so / lib<id>.dylib in {build_dir}; "
-            "run `cargo build --workspace` first and check crates/docs/MIGRATION-MAP.md for exact ids"
+            "run `cargo build --workspace` first and check crates/docs/SUPPORT.md for exact ids"
         )
 
     # Deployed name is always lib<id>.<ext> (stem == id, loader contract);
@@ -472,7 +472,7 @@ def main() -> int:
         action="store_true",
         help="also deploy the rudroid executable from the build dir",
     )
-    parser.add_argument("ids", nargs="*", help="capability ids to deploy (see crates/docs/MIGRATION-MAP.md)")
+    parser.add_argument("ids", nargs="*", help="capability ids to deploy (see crates/docs/SUPPORT.md)")
     args = parser.parse_args()
 
     ids = list(args.ids)

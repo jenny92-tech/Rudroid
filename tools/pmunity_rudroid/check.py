@@ -4,7 +4,7 @@
 
 # A matching engine version is useful evidence for choosing a Player profile.
 # It cannot identify the input game's assemblies, native plugins or device.
-# Reference builds are recorded in crates/docs/{ACCEPTANCE,UNITY-MONO}.md.
+# Reference builds are recorded in crates/docs/SUPPORT.md.
 REFERENCE_BUILDS = {
     ("mono", "6000.0.66f2"): "Kingdom Two Crowns",
     ("il2cpp", "2020.2.2f1"): "Hollow Knight",

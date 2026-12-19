@@ -287,6 +287,63 @@ fn parse_toml_rules(text: &str) -> Result<Vec<Rule>, Vec<String>> {
     }
 }
 
+fn strip_lua_comments_and_strings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut in_str = false;
+        let mut quote = b'"';
+        let mut escaped = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == quote {
+                    in_str = false;
+                }
+                out.push(' ');
+            } else if b == b'"' || b == b'\'' {
+                in_str = true;
+                quote = b;
+                out.push(' ');
+            } else if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+                break;
+            } else {
+                // Safe: only ASCII delimiters are inspected; push UTF-8 char intact.
+                let ch = line[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                continue;
+            }
+            i += 1;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn contains_lua_global_token(code: &str, token: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = code[offset..].find(token) {
+        let idx = offset + rel;
+        let boundary_ok = idx == 0
+            || !matches!(
+                bytes[idx - 1],
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'.' | b':'
+            );
+        if boundary_ok {
+            return true;
+        }
+        offset = idx + 1;
+    }
+    false
+}
+
 fn strip_lua_line_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
@@ -641,9 +698,9 @@ pub fn check_plugins(target: &Path, analysis_dir: Option<&Path>) -> Result<(bool
             }
         } else {
             default_mode = "trace";
-            let stripped = strip_lua_line_comments(&text);
+            let code_only = strip_lua_comments_and_strings(&text);
             for bad in FORBIDDEN_LUA_TOKENS {
-                if stripped.contains(bad) {
+                if contains_lua_global_token(&code_only, bad) {
                     errors.push(format!("sandbox violation: forbidden Lua call `{bad}`"));
                 }
             }

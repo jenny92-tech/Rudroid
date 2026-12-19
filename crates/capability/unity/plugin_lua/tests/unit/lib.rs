@@ -212,4 +212,56 @@ fn sandbox_blocks_dangerous_globals_oom_and_infinite_loops() {
         )
         .expect_err("memory bomb must fail");
     assert!(!oom.is_empty());
+
+    // 4. pcall() loop cannot bypass instruction budget.
+    let bypass = vm
+        .run_chunk(
+            "pcall_loop.lua",
+            "while true do pcall(function() while true do end end) end",
+        )
+        .expect_err("pcall infinite loop must hit sticky budget");
+    assert!(bypass.contains("instruction budget"), "got: {bypass}");
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn print_any_type_numeric_field_oom_call_ref_and_late_registration_are_safe() {
+    let mut vm = LuaVm::open(test_host(), 256 * 1024, 50_000).unwrap();
+    vm.run_chunk(
+        "usability.lua",
+        r#"
+        local unity = require("rudroid.unity")
+        print(true, nil, 42, "ok")
+        unity.rule {
+            class = "Enemy",
+            method = "Update",
+            field = 44,
+            mult = 0.5,
+        }
+        unity.on_scene_loaded(function(scene)
+            -- Late registration after init must fail cleanly
+            local ok = pcall(function()
+                unity.rule { class = "Late", method = "Run" }
+            end)
+            assert(not ok, "late unity.rule must be rejected")
+        end)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.state().rules.len(), 1);
+    assert_eq!(vm.state().rules[0].field_name, None);
+    assert_eq!(vm.state().rules[0].field_offset, Some(44));
+    assert_eq!(vm.state().rules[0].mode, managed_hooks::PatchMode::Scale);
+    assert!(vm.state().logs.iter().any(|l| l.contains("true\tnil\t42\tok")));
+
+    vm.close_registration();
+    let cb = vm.state().on_scene_loaded[0];
+    vm.call_ref(cb, Some("Level1"), None).unwrap();
+
+    // Exhaust nearly all memory and ensure `call_ref` returns Err cleanly instead of calling abort().
+    let _ = vm.run_chunk(
+        "fill.lua",
+        "G = {}; for i = 1, 2000 do G[i] = string.rep('X', 512) end",
+    );
+    let _ = vm.call_ref(cb, Some("VeryLongSceneNameForOomCheck"), None);
 }

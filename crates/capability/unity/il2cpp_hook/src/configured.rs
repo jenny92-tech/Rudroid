@@ -94,21 +94,29 @@ pub(super) fn apply(host: &HostApiV0) {
                 .as_deref()
                 .map(|s| CString::new(s.as_bytes()).map_err(|_| "fallback_string contains NUL"))
                 .transpose()?;
-            // Map config `arg` to the AAPCS64 integer/reference register:
-            // -1 always selects x0 (instance `this` or static param 0);
-            // non-negative selects param N (xN for static methods, x(N+1) for instance methods).
-            let is_static = api
-                .exact_image(&request.assembly)
-                .and_then(|img| api.class_from_name(img, &namespace, &class))
-                .and_then(|cls| api.unique_method(cls, &method, request.argument_count as u32))
-                .and_then(|m| api.method_flags(m))
-                .is_some_and(|flags| flags & 0x10 != 0);
-            let object_register = if request.object_argument < 0 {
+            // Map config `arg` to the exact AAPCS64 integer/reference register (skipping fp/HFA
+            // params in q0..q7). For `set_hfa` / `force_return` / `trace` / `bypass`, `arg` selects
+            // an HFA param or is unused so keep `object_register = 0`.
+            let needs_x_reg = matches!(
+                request.mode,
+                PatchMode::Scale
+                    | PatchMode::Freeze
+                    | PatchMode::TempOverride
+                    | PatchMode::StringFallback
+            );
+            let object_register = if !needs_x_reg || request.object_argument < 0 {
                 0
-            } else if is_static {
-                request.object_argument as usize
             } else {
-                request.object_argument as usize + 1
+                let target_method = api
+                    .exact_image(&request.assembly)
+                    .and_then(|img| api.class_from_name(img, &namespace, &class))
+                    .and_then(|cls| api.unique_method(cls, &method, request.argument_count as u32))
+                    .ok_or("method absent or overload ambiguous")?;
+                managed_hooks::resolve_param_x_register(
+                    api,
+                    target_method,
+                    request.object_argument as i32,
+                )?
             };
             let field_kind = match request.field_type.as_str() {
                 "i32" => managed_hooks::FieldKind::I32,

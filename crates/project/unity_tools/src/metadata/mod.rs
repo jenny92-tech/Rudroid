@@ -147,7 +147,11 @@ pub fn parse_il2cpp_metadata(path: &Path) -> Result<MetadataReport, String> {
 
     let img_stride = 40usize;
     let field_stride = 12usize;
-    let method_stride = if methods_size % 32 == 0 {
+    // Unity 6 (metadata v31) added `uint32_t returnParameterToken` at +12 in Il2CppMethodDefinition,
+    // expanding stride from 32 to 36 bytes. Check 36 before 32 on v31+ because 36*8k is also divisible by 32.
+    let method_stride = if version >= 31 && methods_size % 36 == 0 {
+        36usize
+    } else if methods_size % 32 == 0 {
         32usize
     } else if methods_size % 56 == 0 {
         56usize
@@ -231,16 +235,19 @@ pub fn parse_il2cpp_metadata(path: &Path) -> Result<MetadataReport, String> {
         let off = methods_off + i * method_stride;
         let name_idx = read_i32_le(&data, off).unwrap_or(-1);
         let decl_type = read_i32_le(&data, off + 4).unwrap_or(-1);
-        let (flags, argc) = if method_stride == 32 {
-            (
+        let (flags, argc) = match method_stride {
+            36 => (
+                read_u16_le(&data, off + 28).unwrap_or(0),
+                read_u16_le(&data, off + 34).unwrap_or(0),
+            ),
+            32 => (
                 read_u16_le(&data, off + 24).unwrap_or(0),
                 read_u16_le(&data, off + 30).unwrap_or(0),
-            )
-        } else {
-            (
+            ),
+            _ => (
                 read_u16_le(&data, off + 48).unwrap_or(0),
                 read_u16_le(&data, off + 54).unwrap_or(0),
-            )
+            ),
         };
         methods_by_type
             .entry(decl_type)
@@ -270,9 +277,11 @@ pub fn parse_il2cpp_metadata(path: &Path) -> Result<MetadataReport, String> {
             .unwrap_or(&[]);
 
         let mut cls_field_count = 0usize;
+        // Standard v27..v31 Il2CppTypeDefinition (88 bytes):
+        // fieldStart is at +32 (int32), field_count is at +68 (uint16).
         if type_stride == 88 && version >= 27 {
-            let f_start = read_i32_le(&data, off + 44).unwrap_or(-1);
-            let f_cnt = read_u16_le(&data, off + 78).unwrap_or(0) as usize;
+            let f_start = read_i32_le(&data, off + 32).unwrap_or(-1);
+            let f_cnt = read_u16_le(&data, off + 68).unwrap_or(0) as usize;
             if f_start >= 0 {
                 let start = f_start as usize;
                 if start.saturating_add(f_cnt) <= field_count {

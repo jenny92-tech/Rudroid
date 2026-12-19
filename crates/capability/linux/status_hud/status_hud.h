@@ -16,3 +16,4 @@ int dm_linux_status_hud_rect(unsigned output_width,unsigned output_height,DmLinu
 int portkit_hud_render(uint8_t *pixels,unsigned width,unsigned height,int bgra,const PortkitMetrics *snapshot);
 int dm_linux_status_hud_pixels(uint8_t *pixels,unsigned width,unsigned height,int bgra,
                               uint64_t now_ns,uint64_t presented_frames);
+void dm_linux_status_hud_invalidate(void);

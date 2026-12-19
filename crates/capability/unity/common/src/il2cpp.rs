@@ -574,6 +574,12 @@ impl Il2cpp {
             && call!(self.class_is_assignable_from(expected.as_ptr(), actual.as_ptr())) == Some(true)
     }
 
+    /// Returns `Some(true)` for C# value types (`struct`/primitive/`enum`), `Some(false)` for reference classes.
+    pub fn is_valuetype(&self, class: Class) -> Option<bool> {
+        if class.1 != self.base { return None; }
+        call!(self.class_is_valuetype(class.as_ptr()))
+    }
+
     /// Bounded value payload layout, not an object header or instance size.
     pub fn value_layout(&self, class: Class) -> Option<(usize, usize)> {
         if class.1 != self.base || call!(self.class_is_valuetype(class.as_ptr())) != Some(true) { return None; }

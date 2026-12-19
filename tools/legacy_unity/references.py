@@ -129,8 +129,6 @@ def build_reference_index(
         name = _asset_name(asset, "unknown")
         index.externals_by_file[name] = _external_names(asset)
         for path_id, obj in getattr(asset, "objects", {}).items():
-            if class_ids is not None and getattr(obj, "class_id", None) not in class_ids:
-                continue
             objects[ObjectId(name, int(path_id))] = obj
     index.objects = set(objects)
 

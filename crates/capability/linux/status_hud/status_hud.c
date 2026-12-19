@@ -111,6 +111,7 @@ static void text(uint8_t *pixels,unsigned width,unsigned height,unsigned y,const
             }
     }
 }
+void dm_linux_status_hud_invalidate(void){hud.draw_target=NULL;}
 int dm_linux_status_hud_pixels(uint8_t *pixels,unsigned width,unsigned height,int bgra,
                               uint64_t now_ns,uint64_t presented_frames){
     if(!hud.enabled||!pixels||!width||!height)return 0;

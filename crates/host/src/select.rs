@@ -6,7 +6,7 @@
 //! When the Host Config provides a `[plugins].enabled` list it is an explicit
 //! allowlist; otherwise every capability in the deploy dir loads, matching the
 //! reference behavior (`PLUGIN_ARCHITECTURE.md` load order step 1). Matching
-//! is by file stem — the capability id (see `crates/docs/MIGRATION-MAP.md`). An
+//! is by file stem — the capability id (see `crates/docs/SUPPORT.md`). An
 //! allowlist entry with no deployed artifact is a fatal, actionable error
 //! (reference diagnostic `plugin_allowlist_missing`).
 #![forbid(unsafe_code)]

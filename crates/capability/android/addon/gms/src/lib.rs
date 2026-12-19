@@ -16,7 +16,7 @@
 //! included), not only to this crate's static return values.
 //!
 //! Load order: after `android_base` (declared via `requires`), documented in
-//! `crates/docs/MIGRATION-MAP.md`. The C++ proxy-provider surface (`register_java_proxy_
+//! `crates/docs/SUPPORT.md`. The C++ proxy-provider surface (`register_java_proxy_
 //! provider`) has no HostApiV0 v1 slot — recorded gap, the class/method
 //! registration above is the v1 minimal registration.
 

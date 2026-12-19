@@ -75,14 +75,20 @@ static int smooth_label(struct canvas c,unsigned x,unsigned y,unsigned w,unsigne
         for(const unsigned char *p=(const unsigned char*)s;*p;p++){
             if(font.FT_Load_Char(face,*p,FT_LOAD_RENDER))return 1;
             FT_GlyphSlot g=face->glyph;
-            for(int j=0;j<(int)g->bitmap.rows;j++)for(int i=0;i<(int)g->bitmap.width;i++){
-                unsigned u=pen+g->bitmap_left+i,v=base-g->bitmap_top+j;
-                if(u>=c.w||v>=c.h)continue;
-                unsigned a=g->bitmap.buffer[j*g->bitmap.pitch+i];
-                uint8_t *dst=c.p+4*(v*c.w+u);
-                for(int k=0;k<3;k++){
-                    unsigned color=(rgb>>(8*(c.bgra?k:2-k)))&255;
-                    dst[k]=(color*a+dst[k]*(255-a)+127)/255;
+            if(!g->bitmap.buffer){pen+=g->advance.x>>6;continue;}
+            int pitch=g->bitmap.pitch;
+            for(int j=0;j<(int)g->bitmap.rows;j++){
+                const uint8_t *row=pitch>=0 ? g->bitmap.buffer+(size_t)j*(size_t)pitch
+                                            : g->bitmap.buffer+(size_t)(g->bitmap.rows-1-j)*(size_t)(-pitch);
+                for(int i=0;i<(int)g->bitmap.width;i++){
+                    unsigned u=pen+g->bitmap_left+i,v=base-g->bitmap_top+j;
+                    if(u>=c.w||v>=c.h)continue;
+                    unsigned a=row[i];
+                    uint8_t *dst=c.p+4*(v*c.w+u);
+                    for(int k=0;k<3;k++){
+                        unsigned color=(rgb>>(8*(c.bgra?k:2-k)))&255;
+                        dst[k]=(color*a+dst[k]*(255-a)+127)/255;
+                    }
                 }
             }
             pen+=g->advance.x>>6;

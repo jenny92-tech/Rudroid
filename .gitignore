@@ -5,7 +5,7 @@
 /build/
 /output/
 # Local tickets, conversations and development experiments
-/.scratch/
+**/.scratch/
 __pycache__/
 .venv-unity/
 *.pyc

@@ -69,6 +69,7 @@ impl Json {
 
     pub fn parse(input: &str) -> Result<Json, String> {
         let mut p = Parser {
+            input,
             bytes: input.as_bytes(),
             pos: 0,
         };
@@ -146,6 +147,7 @@ impl Json {
 }
 
 struct Parser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -290,10 +292,9 @@ impl<'a> Parser<'a> {
                     other => return Err(format!("unsupported JSON escape '\\{}'", other as char)),
                 }
             } else {
-                // Consume UTF-8 char cleanly.
-                let s = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| "invalid UTF-8 in JSON string".to_owned())?;
-                let ch = s.chars().next().unwrap();
+                // `self.input` is already validated UTF-8 and `self.pos` is on a char boundary,
+                // so reading the next char is O(1) instead of re-validating the remaining tail.
+                let ch = self.input[self.pos..].chars().next().unwrap();
                 out.push(ch);
                 self.pos += ch.len_utf8();
             }

@@ -157,7 +157,9 @@ if [ "$action" = unity-tools ]; then
     command=(sh -ec 'cargo test --manifest-path project/unity_tools/Cargo.toml --locked --offline && cargo build --manifest-path project/unity_tools/Cargo.toml --locked --offline --release')
     args=()
 fi
-cpus="${RUDROID_DOCKER_CPUS:-4}"
+host_cpus=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+default_cpus=$((host_cpus < 4 ? host_cpus : 4))
+cpus="${RUDROID_DOCKER_CPUS:-$default_cpus}"
 name="rudroid-rust-$$"
 status=0
 docker run --init --rm --pull=never --name "$name" --platform linux/arm64 \

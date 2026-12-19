@@ -142,13 +142,19 @@ fn read_xapk_manifest(outer: &mut ZipArchive) -> Result<Option<XapkManifest>, St
     Ok(Some(manifest))
 }
 
+fn is_config_split_id(id: &str) -> bool {
+    id.starts_with("config.")
+        || id.starts_with("split_config.")
+        || id.contains(".config.")
+}
+
 fn classify_split(file_name: &str, manifest: Option<&XapkManifest>) -> SplitRole {
     if let Some(m) = manifest {
         if let Some(id) = m.split_ids.get(file_name) {
             if id == "base" {
                 return SplitRole::Base;
             }
-            if id.starts_with("config.") {
+            if is_config_split_id(id) {
                 return SplitRole::Config;
             }
             return SplitRole::AssetPack(id.clone());
@@ -156,7 +162,7 @@ fn classify_split(file_name: &str, manifest: Option<&XapkManifest>) -> SplitRole
     }
     if file_name == "base.apk" {
         SplitRole::Base
-    } else if file_name.starts_with("config.") {
+    } else if is_config_split_id(file_name) {
         SplitRole::Config
     } else {
         SplitRole::Unknown
@@ -578,12 +584,16 @@ fn extract_apk_members(
         // Determine destination relative path according to split role and options.
         let target_rel: String = match role {
             SplitRole::AssetPack(pack_id) => {
-                if !is_asset {
+                if is_target_lib {
+                    // Feature/non-config splits can still carry native ABI libraries; never drop them.
+                    entry.name.clone()
+                } else if is_asset {
+                    match pad_layout {
+                        PadLayout::AssetPacks => format!("assetpacks/{pack_id}/{}", entry.name),
+                        PadLayout::Flat => entry.name.clone(),
+                    }
+                } else {
                     continue;
-                }
-                match pad_layout {
-                    PadLayout::AssetPacks => format!("assetpacks/{pack_id}/{}", entry.name),
-                    PadLayout::Flat => entry.name.clone(),
                 }
             }
             SplitRole::Base if full_base => {

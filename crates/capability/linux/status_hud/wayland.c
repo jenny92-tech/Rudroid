@@ -198,13 +198,14 @@ void portkit_wayland_present(struct overlay *o, uint64_t frame) {
             wl_surface_commit(o->surface);
             wl_buffer_destroy(o->attached);o->attached=NULL;
         }
-        if(o->pixels){free(o->pixels);o->pixels=NULL;o->rect.width=0;}
+        if(o->pixels){free(o->pixels);o->pixels=NULL;o->rect.width=0;dm_linux_status_hud_invalidate();}
         return;
     }
     if(o->keyboard!=keyboard||o->rect.width!=r.width||o->rect.height!=r.height){
         uint8_t *pixels=malloc((size_t)r.width*r.height*4);
         if(!pixels)return;
         free(o->pixels);o->pixels=pixels;o->rect=r;o->keyboard=keyboard;o->redraw=1;
+        dm_linux_status_hud_invalidate();
         wl_subsurface_set_position(o->child,r.x,r.y);
     }
 #endif

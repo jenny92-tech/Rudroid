@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import platform
 import re
 import struct
 import subprocess
@@ -111,13 +113,21 @@ def parse_il2cpp_metadata(path: Path) -> dict[str, Any]:
     # Struct sizes vary slightly across versions:
     # Il2CppImageDefinition: v24..24.1=40B, v24.2..24.5=40B, v27+=40B (nameIndex at +0, typeStart at +8, typeCount at +12).
     # Il2CppFieldDefinition: 12B (nameIndex at +0, typeIndex at +4, token at +8) for v24.1..31.
-    # Il2CppMethodDefinition: 32B for v24.1..31 (nameIndex +0, declaringType +4, returnType +8, parameterStart +12,
-    #   genericContainerIndex +16, token +20, flags +24 (u16), iflags +26 (u16), slot +28 (u16), parameterCount +30 (u16)).
-    #   Note: v24.2+ removed methodIndex/invokerIndex/delegateWrapperIndex from MethodDefinition -> 32 bytes;
-    #   older v24.0 had 56 bytes. We detect cleanly via divisibility and bounds!
+    # Il2CppMethodDefinition:
+    #   v31 (Unity 6): 36B (inserted uint32 returnParameterToken at +12 -> flags +28, parameterCount +34).
+    #   v24.2..v29:    32B (flags +24, parameterCount +30).
+    #   v24.0:         56B (flags +48, parameterCount +54).
+    # Check 36 before 32 on v31+ because 36*8k is also divisible by 32.
     img_stride = 40
     field_stride = 12
-    method_stride = 32 if (methods_size % 32 == 0) else (56 if methods_size % 56 == 0 else 0)
+    if version >= 31 and methods_size % 36 == 0:
+        method_stride = 36
+    elif methods_size % 32 == 0:
+        method_stride = 32
+    elif methods_size % 56 == 0:
+        method_stride = 56
+    else:
+        method_stride = 0
     # TypeDefinition stride: v27..31 is 88 bytes (22 int32s), v24.2..24.5 is 92 or 88, v24 is 100.
     type_stride = 0
     for cand in (88, 92, 96, 100, 104):
@@ -181,7 +191,10 @@ def parse_il2cpp_metadata(path: Path) -> dict[str, Any]:
     all_methods: list[dict[str, Any]] = []
     for i in range(method_count):
         off = methods_off + i * method_stride
-        if method_stride == 32:
+        if method_stride == 36:
+            name_idx, decl_type = struct.unpack_from("<ii", data, off)
+            flags, _iflags, _slot, argc = struct.unpack_from("<HHHH", data, off + 28)
+        elif method_stride == 32:
             name_idx, decl_type, _ret_idx, _param_start, _gen_idx, _tok, flags, _iflags, _slot, argc = (
                 struct.unpack_from("<iiiiiiHHHH", data, off)
             )
@@ -218,11 +231,11 @@ def parse_il2cpp_metadata(path: Path) -> dict[str, Any]:
         asm = type_to_assembly.get(t_idx, "")
         cls_methods = methods_by_type.get(t_idx, [])
         # Standard v27..31 TypeDefinition (88 bytes):
-        # fieldStart at +44 (int32), methodStart at +48 (int32), ... field_count at +78 (u16), method_count at +80 (u16)
+        # fieldStart is at +32 (int32), field_count is at +68 (uint16).
         cls_fields: list[str] = []
         if type_stride == 88 and version >= 27:
-            f_start = struct.unpack_from("<i", data, off + 44)[0]
-            f_cnt = struct.unpack_from("<H", data, off + 78)[0]
+            f_start = struct.unpack_from("<i", data, off + 32)[0]
+            f_cnt = struct.unpack_from("<H", data, off + 68)[0]
             if 0 <= f_start and f_start + f_cnt <= field_count:
                 for fi in range(f_start, f_start + f_cnt):
                     fname, ftype = all_fields[fi]
@@ -286,7 +299,59 @@ def detect_unity_version(root: Path) -> str | None:
     return None
 
 
+def _is_runnable_native_binary(path: Path) -> bool:
+    if not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    try:
+        head = path.read_bytes()[:20]
+    except OSError:
+        return False
+    if head.startswith(b"#!"):
+        return True
+    if head.startswith(b"\x7fELF"):
+        if not sys.platform.startswith("linux") or len(head) < 20:
+            return False
+        machine = struct.unpack_from("<H", head, 18)[0]
+        host = platform.machine().lower()
+        return (machine == 183 and host in {"aarch64", "arm64"}) or (
+            machine == 62 and host in {"x86_64", "amd64"}
+        )
+    if head[:4] in {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe"}:
+        return sys.platform == "darwin"
+    return False
+
+
+def find_native_unity_tools() -> Path | None:
+    """Locate a runnable native Rust `rudroid-unity-tools` CLI when available on this host."""
+    override = os.environ.get("RUDROID_UNITY_TOOLS")
+    if override is not None:
+        p = Path(override)
+        return p if override and _is_runnable_native_binary(p) else None
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates = [
+        repo_root / "bin" / "rudroid-unity-tools",
+        repo_root / "crates" / "target" / "docker-linux-arm64" / "target" / "unity-tools" / "release" / "rudroid-unity-tools",
+    ]
+    return next((p for p in candidates if _is_runnable_native_binary(p)), None)
+
+
+def cmd_apk(args: argparse.Namespace) -> int:
+    native = find_native_unity_tools()
+    if native is None:
+        print(
+            "error: `apk` requires a runnable native `rudroid-unity-tools` binary "
+            "(build via `bash crates/scripts/docker-rust.sh unity-tools` on ARM64 Linux "
+            "or set RUDROID_UNITY_TOOLS)",
+            file=sys.stderr,
+        )
+        return 2
+    return subprocess.call([str(native), "apk", *args.apk_args])
+
+
 def cmd_inspect(args: argparse.Namespace) -> int:
+    native = find_native_unity_tools()
+    if native is not None:
+        return subprocess.call([str(native), "inspect", args.gamedata, "--output", args.output])
     src = Path(args.gamedata).resolve()
     out = Path(args.output).resolve()
     if not src.is_dir():
@@ -536,7 +601,56 @@ def validate_rules_against_analysis(
     return errors, warnings
 
 
+def _strip_lua_comments_and_strings(text: str) -> str:
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        buf: list[str] = []
+        in_str = False
+        quote = ""
+        escaped = False
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    in_str = False
+                buf.append(" ")
+            elif ch in ('"', "'"):
+                in_str = True
+                quote = ch
+                buf.append(" ")
+            elif ch == "-" and i + 1 < n and line[i + 1] == "-":
+                break
+            else:
+                buf.append(ch)
+            i += 1
+        out_lines.append("".join(buf))
+    return "\n".join(out_lines)
+
+
+def _contains_lua_global_token(code: str, token: str) -> bool:
+    offset = 0
+    while True:
+        idx = code.find(token, offset)
+        if idx < 0:
+            return False
+        if idx == 0 or not (code[idx - 1].isalnum() or code[idx - 1] in "_.:"):
+            return True
+        offset = idx + 1
+
+
 def cmd_plugin_check(args: argparse.Namespace) -> int:
+    native = find_native_unity_tools()
+    if native is not None:
+        cmd = [str(native), "plugin-check", args.target]
+        if args.analysis:
+            cmd.extend(["--analysis", args.analysis])
+        return subprocess.call(cmd)
     target = Path(args.target).resolve()
     analysis = Path(args.analysis).resolve() if args.analysis else None
     if not target.exists():
@@ -562,8 +676,9 @@ def cmd_plugin_check(args: argparse.Namespace) -> int:
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"TOML parse error: {exc}")
         elif path.suffix == ".lua":
+            code_only = _strip_lua_comments_and_strings(text)
             for bad in FORBIDDEN_LUA_IDENTIFIERS:
-                if bad in text:
+                if _contains_lua_global_token(code_only, bad):
                     errors.append(f"sandbox violation: forbidden Lua call `{bad}`")
             rules = extract_lua_rules(text)
         r_err, r_warn = validate_rules_against_analysis(rules, analysis)
@@ -695,22 +810,25 @@ def cmd_stage(args: argparse.Namespace) -> int:
 
 def cmd_profile(args: argparse.Namespace) -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    devtools_candidates = [
-        repo_root / "tools" / "handheld_probe" / "devtools",
-        repo_root / "crates" / "project" / "handheld_probe" / "devtools",
+    probe_candidates = [
+        repo_root / "tools" / "handheld_probe" / "game_io.py",
+        repo_root / "crates" / "project" / "handheld_probe" / "game_io.py",
     ]
-    devtools = next((p for p in devtools_candidates if p.is_file()), None)
-    if devtools is None:
-        print("error: handheld_probe devtools not found beside SDK tools", file=sys.stderr)
+    probe_py = next((p for p in probe_candidates if p.is_file()), None)
+    if probe_py is None:
+        print("error: handheld_probe game_io.py not found beside SDK tools", file=sys.stderr)
+        return 2
+    if args.transport != "local" and not args.endpoint:
+        print(f"error: --endpoint is required for --transport {args.transport}", file=sys.stderr)
         return 2
     cmd = [
         sys.executable,
-        str(devtools),
+        str(probe_py),
         "--transport",
         args.transport,
-        "--endpoint",
-        args.endpoint,
     ]
+    if args.endpoint:
+        cmd.extend(["--endpoint", args.endpoint])
     if args.helper_dir:
         cmd.extend(["--helper-dir", args.helper_dir])
     cmd.extend(["diagnose", "--seconds", str(args.duration), "--output", args.output])
@@ -725,6 +843,10 @@ def build_parser() -> argparse.ArgumentParser:
         description="Rudroid host-side SDK: offline game inspection, static rule validation, and device profiling.",
     )
     sub = p.add_subparsers(dest="command", required=True)
+
+    p_apk = sub.add_parser("apk", help="Delegate APK/XAPK/PAD inspect/extract to native `rudroid-unity-tools`.")
+    p_apk.add_argument("apk_args", nargs=argparse.REMAINDER, help="Arguments forwarded to `rudroid-unity-tools apk`.")
+    p_apk.set_defaults(func=cmd_apk)
 
     p_ins = sub.add_parser("inspect", help="Inspect unpacked Unity game data and emit structured JSONs.")
     p_ins.add_argument("gamedata", help="Path to unpacked game directory (read-only).")
@@ -757,9 +879,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_prof = sub.add_parser("profile", help="Delegate bounded read-only profiling to handheld_probe.")
     p_prof.add_argument("--transport", default="adb", choices=("adb", "ssh", "local", "docker"))
-    p_prof.add_argument("--endpoint", required=True, help="Device serial or SSH host.")
+    p_prof.add_argument("--endpoint", help="Device serial, SSH host, or Docker container (optional for --transport local).")
     p_prof.add_argument("--helper-dir", help="Remote helper directory on device.")
-    p_prof.add_argument("--duration", type=int, default=10, help="Sampling window in seconds.")
+    p_prof.add_argument("--duration", type=int, default=10, help="Sampling window in seconds (1..10).")
     p_prof.add_argument("--pid", type=int, help="Optional target process PID.")
     p_prof.add_argument("--output", "-o", required=True, help="Output directory for JSON/Markdown reports.")
     p_prof.set_defaults(func=cmd_profile)

@@ -226,7 +226,7 @@ void *il2cpp_string_new(const char *text) {
 }
 static uint16_t bootstrap_version_units[]={54,48,48,48,46,48,46,53,56,102,49};
 int32_t il2cpp_string_length(void *p) {return p==&bootstrap_version?11:legacy_string_length(p);}
-const uint16_t *il2cpp_string_chars(void *p) {if(p!=&bootstrap_version)return legacy_string_chars(p);bootstrap_version_units[8]=bootstrap_bad==4?55:56;return bootstrap_version_units;}
+const uint16_t *il2cpp_string_chars(void *p) {if(p!=&bootstrap_version)return legacy_string_chars(p);bootstrap_version_units[0]=bootstrap_bad==4?48:54;return bootstrap_version_units;}
 
 void* il2cpp_runtime_invoke(void* raw,void* self,void** args,void** exc) {
  if(!new_method(raw))return legacy_invoke(raw,self,args,exc);

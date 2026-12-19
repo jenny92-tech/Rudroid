@@ -182,8 +182,8 @@ fn build_synthetic_metadata_v29() -> Vec<u8> {
     let mut typedef = vec![0u8; 88];
     typedef[0..4].copy_from_slice(&s_cls.to_le_bytes());
     typedef[4..8].copy_from_slice(&s_empty.to_le_bytes());
-    typedef[44..48].copy_from_slice(&0i32.to_le_bytes());
-    typedef[78..80].copy_from_slice(&1u16.to_le_bytes());
+    typedef[32..36].copy_from_slice(&0i32.to_le_bytes());
+    typedef[68..70].copy_from_slice(&1u16.to_le_bytes());
 
     let header_len = 256usize;
     let str_off = header_len;
@@ -612,6 +612,12 @@ value = 1
         r#"
 -- os.execute("ignored in comment")
 local unity = require("rudroid.unity")
+local pos = { x = 1, y = 2 }
+local audio = { play = function() end }
+local function preload() return "os.execute inside string is safe" end
+local _ = pos.x
+audio.play()
+preload()
 unity.rule {
     class = "BloomOptimized",
     method = "OnRenderImage",
@@ -983,6 +989,121 @@ fn stage1_xapk_manifest_pad_layout_and_full_base() {
         b"UnityFS-PAD"
     );
     assert!(!out_flat.join("classes.dex").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn metadata_v31_36byte_methods_and_assetpack_native_libs() {
+    let dir = test_temp_dir("v31-meta-and-libs");
+    // Build a Unity 6 (metadata v31) blob with 8 methods (8 * 36 = 288 bytes, also divisible by 32!).
+    let mut strings = Vec::new();
+    let mut add_str = |s: &str| -> i32 {
+        let off = strings.len() as i32;
+        strings.extend_from_slice(s.as_bytes());
+        strings.push(0);
+        off
+    };
+    let s_empty = add_str("");
+    let s_asm = add_str("Assembly-CSharp.dll");
+    let s_cls = add_str("CameraRig");
+    let s_meth = add_str("Tick");
+    let s_field = add_str("zoomScale");
+
+    let mut image = vec![0u8; 40];
+    image[0..4].copy_from_slice(&s_asm.to_le_bytes());
+    image[8..12].copy_from_slice(&0i32.to_le_bytes());
+    image[12..16].copy_from_slice(&1i32.to_le_bytes());
+
+    let mut field = vec![0u8; 12];
+    field[0..4].copy_from_slice(&s_field.to_le_bytes());
+    field[4..8].copy_from_slice(&1i32.to_le_bytes());
+
+    // 8 methods * 36 bytes = 288 bytes (divisible by both 32 and 36!)
+    let mut methods = Vec::new();
+    for _ in 0..8 {
+        let mut m = vec![0u8; 36];
+        m[0..4].copy_from_slice(&s_meth.to_le_bytes());
+        m[4..8].copy_from_slice(&0i32.to_le_bytes());
+        m[28..30].copy_from_slice(&0x0016u16.to_le_bytes()); // static
+        m[34..36].copy_from_slice(&3u16.to_le_bytes()); // argc = 3
+        methods.extend_from_slice(&m);
+    }
+
+    let mut typedef = vec![0u8; 88];
+    typedef[0..4].copy_from_slice(&s_cls.to_le_bytes());
+    typedef[4..8].copy_from_slice(&s_empty.to_le_bytes());
+    typedef[32..36].copy_from_slice(&0i32.to_le_bytes());
+    typedef[68..70].copy_from_slice(&1u16.to_le_bytes());
+
+    let header_len = 256usize;
+    let str_off = header_len;
+    let methods_off = str_off + strings.len();
+    let fields_off = methods_off + methods.len();
+    let types_off = fields_off + field.len();
+    let images_off = types_off + typedef.len();
+
+    let mut blob = vec![0u8; header_len];
+    blob[0..4].copy_from_slice(&0xFAB1_1BAFu32.to_le_bytes());
+    blob[4..8].copy_from_slice(&31u32.to_le_bytes());
+    let mut put_pair = |off: usize, o: usize, s: usize| {
+        blob[off..off + 4].copy_from_slice(&(o as i32).to_le_bytes());
+        blob[off + 4..off + 8].copy_from_slice(&(s as i32).to_le_bytes());
+    };
+    put_pair(24, str_off, strings.len());
+    put_pair(48, methods_off, methods.len());
+    put_pair(96, fields_off, field.len());
+    put_pair(160, types_off, typedef.len());
+    put_pair(168, images_off, image.len());
+    blob.extend_from_slice(&strings);
+    blob.extend_from_slice(&methods);
+    blob.extend_from_slice(&field);
+    blob.extend_from_slice(&typedef);
+    blob.extend_from_slice(&image);
+
+    let meta_path = dir.join("global-metadata.dat");
+    fs::write(&meta_path, &blob).unwrap();
+    let rep = rudroid_unity_tools::metadata::parse_il2cpp_metadata(&meta_path).unwrap();
+    assert_eq!(rep.status, "ok");
+    assert_eq!(rep.version, Some(31));
+    assert_eq!(rep.methods.len(), 8);
+    assert_eq!(rep.methods[0].get("argc").and_then(Json::as_i64), Some(3));
+    assert_eq!(rep.methods[0].get("static"), Some(&Json::Bool(true)));
+    assert_eq!(rep.fields.len(), 1);
+    assert_eq!(
+        rep.fields[0].get("name").and_then(Json::as_str),
+        Some("zoomScale")
+    );
+
+    // Non-config feature split containing native ABI libs must not drop lib/<abi>/*.so
+    let base_apk = build_zip(&[ZipSpec::stored("assets/base.bin", b"base", 0o100644)]);
+    let feature_apk = build_zip(&[
+        ZipSpec::stored("lib/arm64-v8a/libil2cpp.so", b"\x7fELF64", 0o100755),
+        ZipSpec::stored("assets/pack.bin", b"pack", 0o100644),
+    ]);
+    let manifest_json = br#"{
+  "split_apks": [
+    {"file": "base.apk", "id": "base"},
+    {"file": "feature_native.apk", "id": "feature_native"}
+  ]
+}"#;
+    let xapk = dir.join("feature_libs.xapk");
+    fs::write(
+        &xapk,
+        build_zip(&[
+            ZipSpec::stored("base.apk", &base_apk, 0o100644),
+            ZipSpec::stored("feature_native.apk", &feature_apk, 0o100644),
+            ZipSpec::stored("manifest.json", manifest_json, 0o100644),
+        ]),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    extract_container(&xapk, &out, "arm64-v8a", false).expect("extract feature split libs");
+    assert_eq!(fs::read(out.join("lib/arm64-v8a/libil2cpp.so")).unwrap(), b"\x7fELF64");
+    assert_eq!(
+        fs::read(out.join("assetpacks/feature_native/assets/pack.bin")).unwrap(),
+        b"pack"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

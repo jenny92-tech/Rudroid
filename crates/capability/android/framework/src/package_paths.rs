@@ -17,7 +17,22 @@ pub(super) struct PackageView {
 
 impl PackageView {
     fn resolve(configured: &str) -> Self {
-        let real = absolute(std::path::Path::new(configured));
+        let configured_path = std::path::Path::new(configured);
+        let effective = if !configured.is_empty()
+            && (configured_path.is_file() || configured_path.is_dir())
+        {
+            configured_path.to_path_buf()
+        } else {
+            // Compatibility fallback for placeholder paths (e.g. configs/unity.toml) when
+            // running directly inside an extracted Unity root or beside `gamedata/`.
+            [".", "gamedata"]
+                .into_iter()
+                .map(std::path::Path::new)
+                .find(|p| p.join("assets/bin/Data").is_dir())
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| configured_path.to_path_buf())
+        };
+        let real = absolute(&effective);
         let pinned = Self::pin(&real);
         Self { real, pinned }
     }

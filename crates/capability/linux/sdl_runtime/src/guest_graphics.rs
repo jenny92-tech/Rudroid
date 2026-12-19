@@ -358,6 +358,9 @@ impl Graphics {
         };
         #[cfg(feature = "diag-probes")]
         let geometry_maps = geometry_map::GeometryMaps::configured(native_gl);
+        if ACTIVE.lock().unwrap_or_else(|p| p.into_inner()).upgrade().is_some() {
+            return Err("a guest graphics session is already active".into());
+        }
         let graphics = Arc::new(Self {
             driver,
             window: window as usize,
@@ -394,23 +397,58 @@ impl Graphics {
             swaps: AtomicU64::new(0),
             diagnostic_records: AtomicU8::new(0),
         });
+        let rollback_overlay = || {
+            #[cfg(target_arch = "aarch64")]
+            if graphics.perf_overlay {
+                // SAFETY: called on the creating thread before any guest thread has started.
+                unsafe { portkit_keyboard_ready(0) };
+            }
+        };
         // SAFETY: creating thread, primary context current, driver and window live.
-        unsafe { capture_gles_extensions(&graphics) }?;
+        if let Err(err) = unsafe { capture_gles_extensions(&graphics) } {
+            rollback_overlay();
+            return Err(err);
+        }
+        let mut shader_cache_started = false;
         if super::shader_cache::active() {
             // SAFETY: creating thread, primary context current, native queries read-only.
             let fingerprint = unsafe { capture_driver_fingerprint(&graphics) };
             super::shader_cache::activate(fingerprint);
+            shader_cache_started = true;
+            // SdlSession is intentionally leaked for process lifetime on real games, so
+            // flush recorded shader corpus and print stats once via atexit on clean exit.
+            static SHADER_CACHE_ATEXIT: std::sync::Once = std::sync::Once::new();
+            extern "C" fn flush_shader_cache_on_exit() {
+                super::shader_cache::shutdown();
+            }
+            SHADER_CACHE_ATEXIT.call_once(|| {
+                unsafe extern "C" {
+                    fn atexit(func: extern "C" fn()) -> std::ffi::c_int;
+                }
+                // SAFETY: `flush_shader_cache_on_exit` is a static `extern "C"` function taking no args.
+                unsafe {
+                    atexit(flush_shader_cache_on_exit);
+                }
+            });
         }
         // Hand the primary context to whichever guest render thread binds it.
         // SAFETY: releasing the creating thread's current context is always valid.
         if unsafe { sdl2::sys::SDL_GL_MakeCurrent(std::ptr::null_mut(), std::ptr::null_mut()) } != 0
         {
+            if shader_cache_started {
+                super::shader_cache::shutdown();
+            }
+            rollback_overlay();
             return Err(
                 "cannot release the primary EGL context for the guest render thread".into(),
             );
         }
         let mut slot = ACTIVE.lock().unwrap_or_else(|p| p.into_inner());
         if slot.upgrade().is_some() {
+            if shader_cache_started {
+                super::shader_cache::shutdown();
+            }
+            rollback_overlay();
             return Err("a guest graphics session is already active".into());
         }
         *slot = Arc::downgrade(&graphics);

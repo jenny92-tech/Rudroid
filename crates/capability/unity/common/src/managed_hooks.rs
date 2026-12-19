@@ -7,8 +7,8 @@ use rudroid_common::host_api::HostApiV0;
 use crate::il2cpp::{Class, Field, GcHandles, GcRoot, Il2cpp, Method, NumericValue, TYPE_STRING};
 use std::ffi::{c_void, CStr, CString};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
+    Mutex,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,6 +546,11 @@ impl ManagedHookPlan {
         let mut integer = if static_ {
             0
         } else {
+            // In IL2CPP ARM64 ABI, instance methods on C# structs receive an unboxed `T*`
+            // stack/interior pointer in `x0` with no `Il2CppObject` header; never root it.
+            if api.is_valuetype(class) == Some(true) {
+                return Err("instance methods on C# struct/ValueType are unsupported");
+            }
             references[0] = Some(class);
             1
         };
@@ -796,6 +801,14 @@ impl ManagedHookPlan {
                         if let Some(fallback_root) = unsafe { self.roots.root(fallback_obj) } {
                             let target_ptr = fallback_root.target();
                             if !target_ptr.is_null() {
+                                // Refresh all other rooted reference registers in case `new_string` triggered GC.
+                                for (i, root) in inputs.iter().enumerate() {
+                                    if i != self.object_register {
+                                        if let Some(r) = root {
+                                            frame.x[i] = r.target() as u64;
+                                        }
+                                    }
+                                }
                                 let saved = frame.x[self.object_register];
                                 frame.x[self.object_register] = target_ptr as u64;
                                 call_original(original, frame);
@@ -911,14 +924,18 @@ fn encode_return(kind: i32, value: f64) -> Result<(u64, u64), &'static str> {
         4 => (i8::MIN as f64, i8::MAX as f64),
         5 => (0.0, u8::MAX as f64),
         6 => (i16::MIN as f64, i16::MAX as f64),
-        8 => (i32::MIN as f64, i32::MAX as f64),
+        8 | 0x11 => (i32::MIN as f64, i32::MAX as f64),
         9 => (0.0, u32::MAX as f64),
         10 | 0x18 => (-9223372036854775808.0, 9223372036854775808.0),
         11 | 0x19 => (0.0, 18446744073709551616.0),
         _ => return Err("unsupported scalar return"),
     };
-    if value < min || value > max || (matches!(kind, 10 | 11 | 0x18 | 0x19) && value == max) {
-        return Err("integer return out of range");
+    if value.fract() != 0.0
+        || value < min
+        || value > max
+        || (matches!(kind, 10 | 11 | 0x18 | 0x19) && value == max)
+    {
+        return Err("integer return out of range or non-integral");
     }
     Ok((
         if min < 0.0 {
@@ -930,19 +947,59 @@ fn encode_return(kind: i32, value: f64) -> Result<(u64, u64), &'static str> {
     ))
 }
 
+/// Resolve a logical parameter index (`arg < 0` => `x0` / `this`, `arg >= 0` => parameter `arg`)
+/// to its exact AAPCS64 integer/reference register index `x0..x7`, accurately skipping `f32`/`f64`/HFA
+/// parameters that occupy `q0..q7` instead of `x` registers.
+pub fn resolve_param_x_register(api: Il2cpp, method: Method, arg: i32) -> Result<usize, &'static str> {
+    if arg < 0 {
+        return Ok(0);
+    }
+    let argc = api
+        .method_param_count(method)
+        .filter(|n| *n <= 6)
+        .ok_or("unsupported method arity")?;
+    let target = arg as u32;
+    if target >= argc {
+        return Err("arg index out of range for method arity");
+    }
+    let static_ = api.method_flags(method).ok_or("method flags absent")? & 0x10 != 0;
+    let mut integer = if static_ { 0usize } else { 1usize };
+    for index in 0..=target {
+        let ty = api
+            .method_param(method, index)
+            .ok_or("parameter metadata absent")?;
+        let kind = api.type_kind(ty).ok_or("parameter kind absent")?;
+        let uses_fp = matches!(kind, 12 | 13)
+            || (kind == 0x11 && hfa_f32_count(api, ty, 0).is_some());
+        if index == target {
+            return if uses_fp {
+                Err("selected parameter is passed in floating-point register, not an object/string x register")
+            } else if integer >= 8 {
+                Err("selected parameter register out of range")
+            } else {
+                Ok(integer)
+            };
+        }
+        if !uses_fp {
+            integer += 1;
+        }
+    }
+    Err("parameter register resolution failed")
+}
+
 struct Slot {
     plan: ManagedHookPlan,
     host: HostApiV0,
-    original: usize,
+    original: AtomicUsize,
 }
-static SLOTS: [OnceLock<Slot>; 32] = [const { OnceLock::new() }; 32];
+static SLOTS: [AtomicPtr<Slot>; 32] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 32];
 static INSTALL: Mutex<()> = Mutex::new(());
 static ACTIVE: AtomicBool = AtomicBool::new(true);
 pub fn slot_capacity() -> usize {
     SLOTS.len()
 }
 pub fn installed_count() -> usize {
-    SLOTS.iter().filter(|s| s.get().is_some()).count()
+    SLOTS.iter().filter(|s| !s.load(Ordering::Acquire).is_null()).count()
 }
 pub(crate) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
@@ -958,21 +1015,34 @@ pub fn stop() {
 /// entry into its first 16 bytes, and all covered instructions stay idle until publication.
 pub unsafe fn install(plan: ManagedHookPlan, host: HostApiV0) -> Result<usize, String> {
     let _guard = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
-    if SLOTS
-        .iter()
-        .filter_map(OnceLock::get)
-        .any(|s| s.plan.entry == plan.entry)
-    {
-        return Err("target already has a configured hook".into());
+    for slot_cell in &SLOTS {
+        let ptr = slot_cell.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            // SAFETY: published slots are process-pinned and immutable except `original`.
+            let existing = unsafe { &*ptr };
+            if existing.plan.entry == plan.entry {
+                return Err("target already has a configured hook".into());
+            }
+        }
     }
     let index = SLOTS
         .iter()
-        .position(|s| s.get().is_none())
+        .position(|s| s.load(Ordering::Acquire).is_null())
         .ok_or("configured hook slots exhausted")?;
     let entry = plan.entry;
     let destination = slot_address(index).ok_or("managed gateways require GNU ARM64 Linux")?;
+
+    // Publish slot metadata BEFORE writing the live branch detour so any concurrent thread
+    // entering the gateway sees the slot and waits briefly for `original` rather than skipping it.
+    let slot_ptr = Box::into_raw(Box::new(Slot {
+        plan,
+        host,
+        original: AtomicUsize::new(0),
+    }));
+    SLOTS[index].store(slot_ptr, Ordering::Release);
+
     // SAFETY: checked signature, assembly gateway, process pinning and caller's idle target window.
-    let original = unsafe {
+    let detour_res = unsafe {
         match rudroid_common::arm64_detour::install(entry, destination) {
             Ok(detour) => Ok(detour.trampoline),
             Err(rudroid_common::arm64_detour::DetourError::NoNearTrampoline { .. }) => {
@@ -983,7 +1053,6 @@ pub unsafe fn install(plan: ManagedHookPlan, host: HostApiV0) -> Result<usize, S
                     ))
                 } else {
                     // SAFETY: the entry's readable executable page contains the whole bounded prefix.
-                    // Reject early terminal instructions so short functions/adjacent entries are not overwritten.
                     let words =
                         std::array::from_fn(|i| (entry as *const u32).add(i).read_volatile());
                     if !startup_prefix(&words) {
@@ -991,20 +1060,28 @@ pub unsafe fn install(plan: ManagedHookPlan, host: HostApiV0) -> Result<usize, S
                             "startup redirect requires four non-terminal entry instructions".into(),
                         ))
                     } else {
-                        // Caller keeps all covered instructions idle through publication; the existing
-                        // common relocator validates every instruction before writing anything.
                         rudroid_common::arm64_detour::install_quiescent(entry, destination)
                     }
                 }
             }
             Err(error) => Err(error),
         }
+    };
+
+    match detour_res {
+        Ok(original) => {
+            // SAFETY: `slot_ptr` is published and process-pinned.
+            unsafe { (*slot_ptr).original.store(original, Ordering::Release) };
+            Ok(index)
+        }
+        Err(error) => {
+            // Detour was never written, so no thread can enter this gateway slot; reclaim safely.
+            SLOTS[index].store(std::ptr::null_mut(), Ordering::Release);
+            // SAFETY: `slot_ptr` was allocated by `Box::into_raw` above and is now unreachable.
+            unsafe { drop(Box::from_raw(slot_ptr)) };
+            Err(error.to_string())
+        }
     }
-    .map_err(|e| e.to_string())?;
-    // INSTALL serializes reservations. The target stays idle through publication.
-    SLOTS[index].set(Slot { plan, host, original })
-        .map_err(|_| "hook publication conflict")?;
-    Ok(index)
 }
 
 fn startup_prefix(words: &[u32; 4]) -> bool {
@@ -1074,10 +1151,21 @@ fn call_original(address: usize, frame: &mut Frame) {
 
 #[no_mangle]
 extern "C-unwind" fn rudroid_managed_dispatch(index: usize, frame: &mut Frame) {
-    let Some(slot) = SLOTS.get(index).and_then(OnceLock::get) else {
+    let Some(cell) = SLOTS.get(index) else {
         return;
     };
-    slot.plan.run(slot.original, &slot.host, frame);
+    let ptr = cell.load(Ordering::Acquire);
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` is process-pinned once the branch targeting this slot is written.
+    let slot = unsafe { &*ptr };
+    let mut original = slot.original.load(Ordering::Acquire);
+    while original == 0 {
+        std::hint::spin_loop();
+        original = slot.original.load(Ordering::Acquire);
+    }
+    slot.plan.run(original, &slot.host, frame);
 }
 
 #[cfg(test)]

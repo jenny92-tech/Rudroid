@@ -51,6 +51,6 @@ python3 tools/rudroid_sdk.py stage --kit ./kit --unity 6 --out ./device-release
 
 ### 5. 真机只读性能对照
 ```sh
-python3 tools/rudroid_sdk.py profile --transport adb --endpoint "$SERIAL" --duration 15 --output ./prof
+python3 tools/rudroid_sdk.py profile --transport adb --endpoint "$SERIAL" --duration 10 --output ./prof
 ```
 确认实屏、输入、音频、存档与内存帧率无回归后，可将稳定逻辑留作纯 TOML L1 规则或沉淀回 Rust 代码。

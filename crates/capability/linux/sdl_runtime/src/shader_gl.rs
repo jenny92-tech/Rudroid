@@ -225,9 +225,10 @@ unsafe extern "C" fn bind_attrib_location(program: u32, index: u32, name: *const
     if !name.is_null() {
         // SAFETY: caller passed a valid NUL-terminated attribute name and active context.
         unsafe {
-            if let Ok(text) = CStr::from_ptr(name).to_str() {
-                let context = (g.driver.current_context)() as usize;
-                with_state(|s| s.bind_attrib_location(context, program, index, text.to_owned()));
+            let context = (g.driver.current_context)() as usize;
+            match CStr::from_ptr(name).to_str() {
+                Ok(text) => with_state(|s| s.bind_attrib_location(context, program, index, text.to_owned())),
+                Err(_) => with_state(|s| s.mark_program_uncacheable(context, program)),
             }
         }
     }

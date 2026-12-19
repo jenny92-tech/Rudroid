@@ -32,7 +32,7 @@
 //! (ticket 07 contract). Without gamedata the plan fails with an actionable
 //! error naming the missing file and its config key; `RUDROID_SKIP_GUEST=1`
 //! exists only for compile-level smoke on machines without gamedata and can
-//! never satisfy the Silksong acceptance (see crates/docs/ACCEPTANCE.md).
+//! never satisfy the Silksong acceptance (see crates/docs/SUPPORT.md).
 
 use std::ffi::{c_char, c_int, c_void};
 use std::collections::HashMap;

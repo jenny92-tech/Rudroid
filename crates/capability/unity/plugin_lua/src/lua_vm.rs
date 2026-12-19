@@ -141,6 +141,7 @@ pub struct HostState {
     pub on_scene_loaded: Vec<i32>,
     pub hooks: Vec<LuaHook>,
     pub logs: Vec<String>,
+    pub registration_closed: bool,
     pub override_fps_for_test: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
 }
 
@@ -153,6 +154,7 @@ impl HostState {
             on_scene_loaded: Vec::new(),
             hooks: Vec::new(),
             logs: Vec::new(),
+            registration_closed: false,
             override_fps_for_test: None,
         }
     }
@@ -250,8 +252,12 @@ unsafe extern "C" fn cb_register_rule(
         unsafe { write_c_err(err, err_cap, "null rule payload") };
         return -1;
     }
-    // SAFETY: pinned Box<HostState> and valid temporary C struct from lua_bridge.c.
+    // SAFETY: owned raw HostState pointer alive until after `rudroid_lua_close`.
     let state = unsafe { &mut *(user as *mut HostState) };
+    if state.registration_closed {
+        unsafe { write_c_err(err, err_cap, "unity.rule can only be called during init") };
+        return -1;
+    }
     let r = unsafe { &*raw };
     let class = unsafe { cstr_to_string(r.class_name) };
     let method = unsafe { cstr_to_string(r.method) };
@@ -333,7 +339,7 @@ unsafe extern "C" fn cb_register_on_ready(user: *mut c_void, func_ref: i32) -> i
         return -1;
     }
     let state = unsafe { &mut *(user as *mut HostState) };
-    if state.on_ready.len() >= 32 {
+    if state.registration_closed || state.on_ready.len() >= 32 {
         return -1;
     }
     state.on_ready.push(func_ref);
@@ -345,7 +351,7 @@ unsafe extern "C" fn cb_register_on_scene_loaded(user: *mut c_void, func_ref: i3
         return -1;
     }
     let state = unsafe { &mut *(user as *mut HostState) };
-    if state.on_scene_loaded.len() >= 32 {
+    if state.registration_closed || state.on_scene_loaded.len() >= 32 {
         return -1;
     }
     state.on_scene_loaded.push(func_ref);
@@ -363,6 +369,10 @@ unsafe extern "C" fn cb_register_hook(
         return -1;
     }
     let state = unsafe { &mut *(user as *mut HostState) };
+    if state.registration_closed {
+        unsafe { write_c_err(err, err_cap, "unity.hook can only be called during init") };
+        return -1;
+    }
     if state.hooks.len() >= 16 {
         unsafe { write_c_err(err, err_cap, "too many lua hooks (max 16)") };
         return -1;
@@ -395,7 +405,9 @@ unsafe extern "C" fn cb_register_hook(
 
 pub struct LuaVm {
     raw: *mut RudroidLuaVmOpaque,
-    state: Box<HostState>,
+    /// Raw heap-allocated `HostState` owned by `LuaVm` (never wrapped in `Box` while C holds the
+    /// pointer, avoiding `noalias`/Stacked Borrows UB across C->Rust re-entrant callbacks).
+    state: *mut HostState,
     instruction_limit: i32,
 }
 
@@ -410,10 +422,9 @@ impl LuaVm {
     ) -> Result<Self, &'static str> {
         #[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
         {
-            let mut state = Box::new(HostState::new(host));
-            let user_ptr = (&mut *state as *mut HostState).cast::<c_void>();
+            let state = Box::into_raw(Box::new(HostState::new(host)));
             let callbacks = RudroidLuaHostCallbacks {
-                user: user_ptr,
+                user: state.cast::<c_void>(),
                 log_info: Some(cb_log_info),
                 log_error: Some(cb_log_error),
                 set_target_fps: Some(cb_set_target_fps),
@@ -423,9 +434,12 @@ impl LuaVm {
                 register_on_scene_loaded: Some(cb_register_on_scene_loaded),
                 register_hook: Some(cb_register_hook),
             };
-            // SAFETY: `state` stays boxed and pinned at its heap address until `Drop` closes `raw` first.
+            // SAFETY: `state` is heap-allocated via `Box::into_raw` and stays live until `Drop`
+            // closes `raw` first and then reclaims `state`.
             let raw = unsafe { rudroid_lua_open(max_bytes, &callbacks) };
             if raw.is_null() {
+                // SAFETY: `raw` failed to open; reclaim `state` immediately.
+                unsafe { drop(Box::from_raw(state)) };
                 return Err("failed to initialize sandboxed Lua 5.4 VM (memory budget too small)");
             }
             Ok(Self {
@@ -442,12 +456,19 @@ impl LuaVm {
     }
 
     pub fn state(&self) -> &HostState {
-        &self.state
+        // SAFETY: `self.state` is live for `self` and no C callback is active while Rust holds `&self`.
+        unsafe { &*self.state }
+    }
+
+    pub fn close_registration(&mut self) {
+        // SAFETY: exclusive `&mut self` with no active C callback.
+        unsafe { (*self.state).registration_closed = true };
     }
 
     #[cfg(test)]
     pub fn state_mut(&mut self) -> &mut HostState {
-        &mut self.state
+        // SAFETY: exclusive `&mut self` with no active C callback.
+        unsafe { &mut *self.state }
     }
 
     pub fn used_bytes(&self) -> usize {
@@ -539,7 +560,8 @@ impl LuaVm {
     /// True if the script registered any persistent L2 callbacks (`on_scene_loaded` or `unity.hook`).
     /// When false, the caller can immediately drop this VM after installing L1 rules and running `on_ready`.
     pub fn needs_persistent_vm(&self) -> bool {
-        !self.state.on_scene_loaded.is_empty() || !self.state.hooks.is_empty()
+        let s = self.state();
+        !s.on_scene_loaded.is_empty() || !s.hooks.is_empty()
     }
 }
 
@@ -548,11 +570,16 @@ impl Drop for LuaVm {
         #[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
         {
             if !self.raw.is_null() {
-                // SAFETY: close the Lua VM BEFORE `self.state` is dropped so no allocator/callback
+                // SAFETY: close the Lua VM BEFORE reclaiming `self.state` so no allocator/callback
                 // can ever observe a freed HostState.
                 unsafe { rudroid_lua_close(self.raw) };
                 self.raw = std::ptr::null_mut();
             }
+        }
+        if !self.state.is_null() {
+            // SAFETY: `self.state` came from `Box::into_raw` and `self.raw` is already closed.
+            unsafe { drop(Box::from_raw(self.state)) };
+            self.state = std::ptr::null_mut();
         }
     }
 }

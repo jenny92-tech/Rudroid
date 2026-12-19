@@ -111,7 +111,7 @@ extern "C" fn frame(_: Option<&RudroidModuleEvent>, _: *mut c_void) {
     let moved = xy != XY.load(Ordering::Relaxed);
     let first = READY.load(Ordering::Relaxed) == 0;
     if first {
-        if (n % 90 != 0 || n > 3600) && bits == prev {
+        if n % 90 != 0 && bits == prev {
             return;
         }
     } else if prev == bits && !moved {

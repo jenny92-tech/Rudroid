@@ -18,7 +18,7 @@ pub(super) struct ElfLoadApi {
     pub(super) load_base: unsafe extern "C" fn(*const c_void) -> usize,
     pub(super) symbol: unsafe extern "C" fn(*const c_void, *const c_char) -> usize,
     // Used by the hook/JNI_OnLoad wiring on the guest bring-up path
-    // (crates/docs/ACCEPTANCE.md); not exercised by every test build yet.
+    // (crates/docs/SUPPORT.md); not exercised by every test build yet.
     #[allow(dead_code)]
     pub(super) destroy: unsafe extern "C" fn(*mut c_void),
     /// Ticket 65 error channel (`rudroid_elf_last_error`), required since

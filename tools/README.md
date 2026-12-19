@@ -1,7 +1,8 @@
 # Unity 主机工具
 
-本目录包含离线 Unity 资源制备（`unity_assets.py`）、桌面 Unity 移植准备（`unity_port.py`）与快速适配离线 SDK（`rudroid_sdk.py`，含 `inspect` / `plugin check` / `profile`，用法见 [sdk/README.md](../sdk/README.md)）；只读资源/PCK 审计收口于 `unity_assets.py inspect {unity|pck}`。
-Unity Web Player 3.x 的只读盘点与程序集扫描见 `legacy_unity/`（实验基线，不改默认制备路径）。
+本目录包含开发主机侧 Python 工具：离线 Unity ASTC 资源制备（`unity_assets.py` / `unity_astc/`）、桌面 Unity Mono 移植准备（`unity_port.py` / `pmunity_rudroid/` / `convert_*.py`）、Unity Web Player 3.x 只读盘点（`legacy_unity/`），以及快速适配 SDK 包装入口（`rudroid_sdk.py`，含 `apk` / `inspect` / `plugin check` / `stage` / `profile`，用法见 [sdk/README.md](../sdk/README.md)）。
+
+**Rust / Python 工具分工**：APK/XAPK/PAD 解包校验、IL2CPP `global-metadata.dat` 静态分析与插件校验的正式实现已落到独立 Rust CLI [`crates/project/unity_tools/`](../crates/project/unity_tools/README.md)（`rudroid-unity-tools`）；在 ARM64 Linux / Release 包等具备可运行原生二进制的环境上，`rudroid_sdk.py` 的 `inspect` / `plugin check` / `apk` 会自动委托给 `rudroid-unity-tools`，仅在缺少本机架构二进制时回退内置 Python stdlib 实现。ASTC 纹理压缩、桌面 Mono 转换与 Legacy Web Player 尚未迁移到 Rust，仍以本目录 Python 工具为准。只读资源/PCK 审计收口于 `unity_assets.py inspect {unity|pck}`。
 
 本地视频的可选插件及受校验的 `unity_video.py` 播放器制备边界见[媒体插件](../crates/capability/android/media/README.md)。
 

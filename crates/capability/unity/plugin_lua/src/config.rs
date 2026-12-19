@@ -39,6 +39,9 @@ impl LuaPluginConfig {
         }
         let count = (api.config_len(c"lua_plugin.scripts") as usize).min(MAX_SCRIPTS);
         for index in 0..count {
+            if scripts.len() >= MAX_SCRIPTS {
+                break;
+            }
             if let Ok(key) = CString::new(format!("lua_plugin.scripts.{index}")) {
                 if let Some(raw) = api.config_path(&key) {
                     if let Some(path) = resolve_script_path(&raw, base_dir) {

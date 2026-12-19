@@ -108,9 +108,13 @@ pub fn inflate_raw_stream<R: Read, W: Write>(
 
     loop {
         if guard.strm.avail_in == 0 && !eof {
-            let n = reader
-                .read(&mut in_buf)
-                .map_err(|e| format!("read compressed stream failed: {e}"))?;
+            let n = loop {
+                match reader.read(&mut in_buf) {
+                    Ok(n) => break n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(format!("read compressed stream failed: {e}")),
+                }
+            };
             if n == 0 {
                 eof = true;
                 guard.strm.next_in = std::ptr::null();

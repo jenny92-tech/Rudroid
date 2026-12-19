@@ -119,6 +119,7 @@ fn walk_dir(root: &Path, dir: &Path, walk: &mut WorkspaceWalk) -> std::io::Resul
             if entry.path() == root.join("project/nx_loader")
                 || entry.path() == root.join("project/wine_loader")
                 || entry.path() == root.join("project/handheld_probe")
+                || entry.path() == root.join("project/unity_tools")
                 // Only the standalone decoder prototype is built and hashed separately.
                 || entry.path() == root.join("capability/android/media/prototype")
             {

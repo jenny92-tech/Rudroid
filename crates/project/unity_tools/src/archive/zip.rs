@@ -232,8 +232,8 @@ impl ZipArchive {
             if (flags & 0x0001) != 0 {
                 return Err(format!("encrypted ZIP entry unsupported: {raw_name:?}"));
             }
-            // Reject UNIX symlinks inside APK/XAPK archives (mode 0120000).
-            if (version_made_by >> 8) == 3 && ((ext_attr >> 16) & 0o170000) == 0o120000 {
+            // Reject UNIX (3) and macOS/Darwin (19) symlinks inside APK/XAPK archives (mode 0120000).
+            if matches!(version_made_by >> 8, 3 | 19) && ((ext_attr >> 16) & 0o170000) == 0o120000 {
                 return Err(format!("symlink ZIP entry rejected: {raw_name:?}"));
             }
             let normalized = validate_member_path(raw_name)?;
@@ -241,10 +241,17 @@ impl ZipArchive {
                 return Err(format!("duplicate ZIP entry rejected: {normalized:?}"));
             }
 
-            // Parse ZIP64 extra field (0x0001) if needed.
-            if comp_size == 0xffff_ffff || uncomp_size == 0xffff_ffff || lfh_off == 0xffff_ffff {
+            // Parse ZIP64 extra field (0x0001) if needed. Fail explicitly if sentinel fields
+            // remain unresolved (missing or truncated ZIP64 extra block).
+            let need_uncomp = uncomp_size == 0xffff_ffff;
+            let need_comp = comp_size == 0xffff_ffff;
+            let need_lfh = lfh_off == 0xffff_ffff;
+            if need_uncomp || need_comp || need_lfh {
                 let extra = &cd[extra_start..extra_start + extra_len];
                 let mut ep = 0usize;
+                let mut resolved_uncomp = !need_uncomp;
+                let mut resolved_comp = !need_comp;
+                let mut resolved_lfh = !need_lfh;
                 while ep + 4 <= extra.len() {
                     let id = read_u16(extra, ep);
                     let sz = read_u16(extra, ep + 2) as usize;
@@ -254,20 +261,28 @@ impl ZipArchive {
                     }
                     if id == 0x0001 {
                         let mut p = ep;
-                        if uncomp_size == 0xffff_ffff && p + 8 <= ep + sz {
+                        if need_uncomp && p + 8 <= ep + sz {
                             uncomp_size = read_u64(extra, p);
                             p += 8;
+                            resolved_uncomp = true;
                         }
-                        if comp_size == 0xffff_ffff && p + 8 <= ep + sz {
+                        if need_comp && p + 8 <= ep + sz {
                             comp_size = read_u64(extra, p);
                             p += 8;
+                            resolved_comp = true;
                         }
-                        if lfh_off == 0xffff_ffff && p + 8 <= ep + sz {
+                        if need_lfh && p + 8 <= ep + sz {
                             lfh_off = read_u64(extra, p);
+                            resolved_lfh = true;
                         }
                         break;
                     }
                     ep += sz;
+                }
+                if !resolved_uncomp || !resolved_comp || !resolved_lfh {
+                    return Err(format!(
+                        "missing or truncated ZIP64 extra field for entry `{normalized}`"
+                    ));
                 }
             }
 

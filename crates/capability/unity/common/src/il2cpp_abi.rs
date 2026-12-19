@@ -44,6 +44,29 @@ pub fn require_gc_handle_abi(version: &str) -> Result<GcHandleAbi, String> {
     })
 }
 
+/// True when an AArch64 instruction writes destination register `x0`/`w0` (clobbering arg0).
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+fn clobbers_x0(w: u32) -> bool {
+    // Direct `bl` / `blr` calls clobber caller-saved `x0`.
+    if (w & 0xfc00_0000) == 0x9400_0000 || (w & 0xffff_fc1f) == 0xd63f_0000 {
+        return true;
+    }
+    if (w & 0x1f) != 0 {
+        return false;
+    }
+    // Exclude branches/compares/stores whose low 5 bits are target/Rt rather than a written Rd:
+    // B/BL/B.cond/CBZ/CBNZ/TBZ/TBNZ/RET/BR/STR/STP/CMP/TST.
+    let op0 = (w >> 25) & 0xf;
+    if matches!(op0, 0b1010 | 0b1011) {
+        return false; // branches, system, exception generation
+    }
+    // Stores (bit 27=1, bit 25=0, bit 22=0 in load/store encodings)
+    if (w & 0x0a00_0000) == 0x0800_0000 && (w & 0x0040_0000) == 0 {
+        return false;
+    }
+    true
+}
+
 /// Read-only AArch64 instruction classifier for `il2cpp_gchandle_get_target` when
 /// `Application.get_unityVersion` is stripped. Follows up to 2 direct `B` tail-call thunks
 /// and checks whether the target decodes 32-bit `w0` (`U32`) or 64-bit `x0` (`PointerWidth`).
@@ -55,7 +78,7 @@ fn classify_aarch64_gchandle_target(words: &[u32]) -> Option<GcHandleAbi> {
         // U32: `and w*, w0, #imm` (0x1200_0000), `lsr/ubfx w*, w0, #3, ...` (0x5303_0000),
         // or `mov w*, w0` (`orr w*, wzr, w0`, 0x2a00_03e0).
         if (w & 0xff80_03e0) == 0x1200_0000
-            || (w & 0xffc0_03e0) == 0x5303_0000
+            || (w & 0xffff_03e0) == 0x5303_0000
             || (w & 0xffff_ffe0) == 0x2a00_03e0
         {
             u32_hits += 1;
@@ -71,8 +94,8 @@ fn classify_aarch64_gchandle_target(words: &[u32]) -> Option<GcHandleAbi> {
         {
             ptr_hits += 1;
         }
-        // Stop scanning at `ret`.
-        if w == 0xd65f_03c0 {
+        // Stop scanning at `ret` or once arg0 (`x0`/`w0`) has been clobbered.
+        if w == 0xd65f_03c0 || clobbers_x0(w) {
             break;
         }
     }

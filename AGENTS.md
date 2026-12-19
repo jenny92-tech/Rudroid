@@ -1,6 +1,6 @@
 # Rudroid
 
-Handheld porting toolkit with a Rust runtime for ARM64 Android Unity libraries (IL2CPP and prepared ARM64 Mono) on ARM64 Linux, plus independent `nx_loader` (Switch/Make), `wine_loader` (Box64/Wine) and `handheld_probe` projects.
+Handheld porting toolkit with a Rust runtime for ARM64 Android Unity libraries (IL2CPP and prepared ARM64 Mono) on ARM64 Linux, plus independent `unity_tools` (offline Rust Unity CLI), `nx_loader` (Switch/Make), `wine_loader` (Box64/Wine) and `handheld_probe` projects.
 
 ## Hard Guardrails
 
@@ -28,6 +28,8 @@ Handheld porting toolkit with a Rust runtime for ARM64 Android Unity libraries (
 | [crates/project/nx_loader/AGENTS.md](crates/project/nx_loader/AGENTS.md) | Independent NS Make runtime and offline preparation |
 | [crates/project/wine_loader/AGENTS.md](crates/project/wine_loader/AGENTS.md) | Independent Box64/Wine runtime and component builders |
 | [crates/capability/android/media/README.md](crates/capability/android/media/README.md) | Android NDK playback prototype and decoder tests, outside the Release kit |
+| [crates/project/unity_tools/README.md](crates/project/unity_tools/README.md) | Standalone Rust offline Unity CLI (`rudroid-unity-tools`: APK/XAPK/PAD, IL2CPP metadata inspect, static plugin check) |
 | [crates/project/handheld_probe/README.md](crates/project/handheld_probe/README.md) | Handheld input, capture and read-only diagnostics probe |
-| [tools/README.md](tools/README.md) | Offline Unity resource preparation (`unity_assets.py`) and desktop port prep (`unity_port.py`) |
+| [sdk/README.md](sdk/README.md) | Rapid-adaptation SDK (L1 rules, optional Lua 5.4 prototyping, type declarations, examples) |
+| [tools/README.md](tools/README.md) | Host-side Python tools: offline Unity ASTC prep (`unity_assets.py`), desktop Mono prep (`unity_port.py`), Legacy Unity Web (`legacy_unity/`), and SDK wrapper (`rudroid_sdk.py`, delegates to `rudroid-unity-tools` when runnable) |
 | `dist/ARTIFACTS.json` | Single checksum inventory for accepted release archives |

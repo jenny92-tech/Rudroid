@@ -9,7 +9,7 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if path.is_dir() {
-            if name != "target" && name != "tests" && name != ".git" {
+            if name != "target" && name != "tests" && name != ".git" && name != ".scratch" {
                 sources(&path, out);
             }
         } else if name.ends_with(".rs") && path.components().any(|c| c.as_os_str() == "src") {

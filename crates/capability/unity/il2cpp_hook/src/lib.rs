@@ -120,17 +120,19 @@ impl PatchFields {
             hfa_len += 1;
         }
         let hfa_values = (hfa_len > 0).then_some((hfa_arr, hfa_len));
+        let mode = config.text(&key("mode"), "scale");
+        let default_arg = if mode == "set_hfa" { -1 } else { 0 };
         PatchFields {
             assembly: config.text(&key("assembly"), "Assembly-CSharp"),
             namespace: config.text(&key("namespace"), ""),
             class: config.text(&key("class"), ""),
             method: config.text(&key("method"), ""),
             argument_count: config.integer(&key("argc"), 0),
-            object_argument: config.integer(&key("arg"), 0),
+            object_argument: config.integer(&key("arg"), default_arg),
             field: config.integer(&key("field"), -1),
             field_name,
             multiplier: config.number(&key("mult"), 1.0),
-            mode: config.text(&key("mode"), "scale"),
+            mode,
             source_field: config.integer(&key("src_field"), -1),
             source_field_name: config.text(&key("src_field_name"), ""),
             value,

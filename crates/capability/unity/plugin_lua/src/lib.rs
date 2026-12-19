@@ -41,14 +41,19 @@ fn lock_vm() -> std::sync::MutexGuard<'static, Option<LuaVm>> {
 }
 
 fn read_script_bounded(path: &std::path::Path) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if meta.len() as usize > MAX_SCRIPT_BYTES {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = Vec::new();
+    file.take((MAX_SCRIPT_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if buf.len() > MAX_SCRIPT_BYTES {
         return Err(format!(
             "{}: exceeds max script size ({MAX_SCRIPT_BYTES} bytes)",
             path.display()
         ));
     }
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    String::from_utf8(buf).map_err(|e| format!("{}: invalid UTF-8: {e}", path.display()))
 }
 
 fn install_l1_rule(api: Il2cpp, host: HostApiV0, rule: &LuaRule) -> Result<usize, String> {
@@ -73,18 +78,22 @@ fn install_l1_rule(api: Il2cpp, host: HostApiV0, rule: &LuaRule) -> Result<usize
         .map(|s| CString::new(s.as_bytes()).map_err(|_| "fallback_string contains NUL"))
         .transpose()?;
 
-    let is_static = api
-        .exact_image(&rule.assembly)
-        .and_then(|img| api.class_from_name(img, &namespace, &class))
-        .and_then(|cls| api.unique_method(cls, &method, rule.argc))
-        .and_then(|m| api.method_flags(m))
-        .is_some_and(|flags| flags & 0x10 != 0);
-    let object_register = if rule.arg < 0 {
+    let needs_x_reg = matches!(
+        rule.mode,
+        managed_hooks::PatchMode::Scale
+            | managed_hooks::PatchMode::Freeze
+            | managed_hooks::PatchMode::TempOverride
+            | managed_hooks::PatchMode::StringFallback
+    );
+    let object_register = if !needs_x_reg || rule.arg < 0 {
         0
-    } else if is_static {
-        rule.arg as usize
     } else {
-        rule.arg as usize + 1
+        let target_method = api
+            .exact_image(&rule.assembly)
+            .and_then(|img| api.class_from_name(img, &namespace, &class))
+            .and_then(|cls| api.unique_method(cls, &method, rule.argc))
+            .ok_or("method absent or overload ambiguous")?;
+        managed_hooks::resolve_param_x_register(api, target_method, rule.arg)?
     };
 
     let spec = PatchSpec {
@@ -365,6 +374,7 @@ extern "C" fn on_il2cpp_ready(_event: Option<&RudroidModuleEvent>, _user: *mut c
         return;
     }
     let used = vm.used_bytes();
+    vm.close_registration();
     *lock_vm() = Some(vm);
     host.log_line(
         TAG,

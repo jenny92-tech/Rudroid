@@ -124,7 +124,7 @@ jobs:
             echo "Release $TAG already exists for this exact date and kit build ID." >&2
             exit 1
           fi
-          FLAGS=(--title "Rudroid $TAG" --notes-file release-out/RELEASE_NOTES.md)
+          FLAGS=(--target "${{ github.sha }}" --title "Rudroid $TAG" --notes-file release-out/RELEASE_NOTES.md)
           if [ "$PRERELEASE" = "true" ]; then
             FLAGS+=(--prerelease)
           fi
