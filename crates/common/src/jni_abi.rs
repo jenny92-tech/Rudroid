@@ -181,6 +181,69 @@ pub fn post_main_runnable(env: JniEnv, runnable: *mut c_void) -> bool {
     queued
 }
 
+/// Allocate an instance of a class already visible via `FindClass`, deleting
+/// the temporary local class reference.
+pub fn alloc_object_named(env: JniEnv, name: &CStr) -> *mut c_void {
+    let class = env.find_class(name);
+    let object = env.alloc_object(class);
+    env.delete_local_ref(class);
+    object
+}
+
+/// Declare a facade class if absent and allocate an instance of it, deleting
+/// the temporary local class reference.
+pub fn alloc_declared_object(env: JniEnv, name: &CStr) -> *mut c_void {
+    let class = declare_class(env, name);
+    let object = env.alloc_object(class);
+    env.delete_local_ref(class);
+    object
+}
+
+/// Lazily construct and pin one process-global JNI singleton in `cache`,
+/// returning a fresh local reference for the caller.
+pub fn singleton_global(
+    env: JniEnv,
+    cache: &std::sync::OnceLock<usize>,
+    create: impl FnOnce() -> *mut c_void,
+) -> *mut c_void {
+    let global = *cache.get_or_init(|| {
+        let object = create();
+        if object.is_null() {
+            return 0;
+        }
+        let result = env.new_global_ref(object);
+        env.delete_local_ref(object);
+        result as usize
+    });
+    if global == 0 {
+        std::ptr::null_mut()
+    } else {
+        env.new_local_ref(global as *mut c_void)
+    }
+}
+
+/// Read `UnityPlayer.currentActivity` as a fresh local reference (or null if
+/// unset), releasing the temporary `UnityPlayer` class handle.
+pub fn current_unity_activity(env: JniEnv) -> *mut c_void {
+    let player = env.find_class(c"com/unity3d/player/UnityPlayer");
+    let field = env.get_static_field_id(player, c"currentActivity", c"Landroid/app/Activity;");
+    let activity = env.get_static_object_field(player, field);
+    env.delete_local_ref(player);
+    activity
+}
+
+/// Box an `i32` into a local `java/lang/Integer` reference.
+pub fn box_integer(env: JniEnv, value: i32) -> *mut c_void {
+    let class = env.find_class(c"java/lang/Integer");
+    let boxed = env
+        .method(class, c"<init>", c"(I)V")
+        .map_or(std::ptr::null_mut(), |ctor| {
+            env.new_object(class, ctor, &[Arg::int(value)])
+        });
+    env.delete_local_ref(class);
+    boxed
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/jni_abi.rs"]
 mod tests;

@@ -41,4 +41,4 @@ TrimUI Box64 / XWayland / GL4ES / Crusty 实验路径。启动器沿用 [config.
 - 先保存有效的桌面 Wayland 会话，再启动独立 Weston。从本次 west.log 提取 DISPLAY，按键进程实际连接 X11 后才启动 Player。返回 2 表示没有可用手柄，5 表示显示连接或就绪通知失败。LEGACY_JOYSTICK 可显式指定 joydev 节点，缺省按按键能力枚举，优先虚拟手柄，忽略运动传感器。
 - 用加载器的 --list 检查带预加载插件的 Box64。优先系统加载器，失败后尝试私有 glibc，不改系统库。运行中延迟加载的库仍需实机验证。
 - 有宿主 Wayland 时交给 Crusty 桌面模式。Sway 仅对本次 Player PID 和窗口标题同时匹配的窗口请求全屏和焦点，退出后由合成器管理焦点。保留游戏坐标，按实际 EGL 表面绘制。
-- 在本目录运行 bash tests/session.sh 测试 Crusty 环境。显示编号、桌面探测与加载器测试见 Launcher Pack 的 tests/test_launcher_linux.sh。Linux joydev 选择器见 ../../common/joydev.h，调用方传入可选路径并负责关闭返回的文件描述符。RG353VS 的原始成功记录来自外部手动适配，不能替代本包真机验收。
+- 在本目录运行 bash tests/session.sh 测试 Crusty 环境。显示编号、桌面探测与加载器测试见 Launcher Pack 的 tests/test_launcher_linux.sh。Linux joydev 选择器见 ../../capability/linux/joydev/joydev.h，调用方传入可选路径并负责关闭返回的文件描述符。RG353VS 的原始成功记录来自外部手动适配，不能替代本包真机验收。

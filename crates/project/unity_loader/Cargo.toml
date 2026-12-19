@@ -7,7 +7,7 @@ publish = false
 description = "Thin Unity Project CLI over the engine-agnostic host kernel"
 
 [[bin]]
-name = "rudroid-unity-loader"
+name = "rudroid"
 path = "src/main.rs"
 
 [[bin]]

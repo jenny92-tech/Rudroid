@@ -216,7 +216,7 @@ fn empty_descriptor_id_is_rejected() {
 /// `cargo test` unifies `android_elf_load/test-fixtures` into the shared
 /// target's cdylib without changing the kit id; such a member must never be
 /// accepted into a kit. The variant builds into its own target subdir and is
-/// checked by the CLI's `--check` mode in a child process.
+/// rejected by the CLI in a child process before any phase or guest runs.
 #[cfg(target_os = "linux")]
 #[test]
 fn test_feature_member_is_refused_by_the_loader() {
@@ -232,15 +232,18 @@ fn test_feature_member_is_refused_by_the_loader() {
         profile_dir()
     );
     let deploy = single_member_dir("test-build", &variant, "libandroid_elf_load.so");
+    let config = deploy.join("host.toml");
+    std::fs::write(&config, "[device]\n").expect("write minimal config");
     // A fresh process: glibc dedups dlopen by SONAME, so in this binary a
     // `libandroid_elf_load.so` another test already loaded would be handed
     // back instead of the variant (the check would then inspect the wrong
     // image and the outcome would depend on test order).
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rudroid-unity-loader"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rudroid"))
         .arg(&deploy)
-        .arg("--check")
+        .arg("--config")
+        .arg(&config)
         .output()
-        .expect("spawn rudroid-unity-loader");
+        .expect("spawn rudroid");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "a test build must be refused: {stderr}");
     assert!(

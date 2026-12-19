@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# INPUT:  deploy-select.py, kit-manifest.py, kit_markers.py, Python unittest, temporary build and deploy dirs
+# INPUT:  deploy-select.py, kit_markers.py, Python unittest, temporary build and deploy dirs
 # OUTPUT:  Regression test results for deploy selection, kit manifests and test-build markers (ELF .dynsym / Mach-O)
 # POS:    Verifies that duplicate/case-conflicting members, manifest path validation, partial-failure records and test-build rejection do not corrupt a deployment
 import json
@@ -14,7 +14,6 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
 DEPLOY = SCRIPTS / "deploy-select.py"
-KIT_MANIFEST = SCRIPTS / "kit-manifest.py"
 MANIFEST = ".deploy-select-manifest.json"
 KIT_ID = b"rust-kit-0123456789abcdef"
 
@@ -59,7 +58,7 @@ class DeploySelectionTests(unittest.TestCase):
         self.build.mkdir()
         self.dest.mkdir()
         for cap in ("android_base", "platform_log_stderr", "sdk_xlua"):
-            (self.build / f"lib{cap}.so").write_bytes(elf_bytes(rodata=cap.encode()))
+            (self.build / f"lib{cap}.so").write_bytes(elf_bytes(rodata=cap.encode() + KIT_ID))
         (self.dest / "config.toml").write_text("user data")
 
     def tearDown(self):
@@ -85,7 +84,7 @@ class DeploySelectionTests(unittest.TestCase):
         result = self.deploy("android_base", "android_base")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.dest / "libplatform_log_stderr.so").exists())
-        self.assertEqual((self.dest / "libandroid_base.so").read_bytes(), elf_bytes(rodata=b"android_base"))
+        self.assertEqual((self.dest / "libandroid_base.so").read_bytes(), elf_bytes(rodata=b"android_base" + KIT_ID))
         self.assertEqual((self.dest / "config.toml").read_text(), "user data")
         self.assertEqual(self.manifest()["ids"], ["android_base"])
         self.assertEqual([p.name for p in self.dest.iterdir() if p.name.endswith(".tmp")], [])
@@ -195,18 +194,94 @@ class DeploySelectionTests(unittest.TestCase):
         result = self.deploy("android_elf_load")
         self.assertEqual(result.returncode, 1, "a Mach-O test build is refused too")
 
-    def test_kit_manifest_refuses_test_feature_artifacts(self):
+    def test_deploy_records_kit_id_sha256_and_abi_and_refuses_mixed_kit(self):
         for cap in ("android_base", "android_elf_load"):
             (self.build / f"lib{cap}.so").write_bytes(elf_bytes([("x", True)], KIT_ID))
-        output = self.root / "kit.json"
-        scan = [sys.executable, str(KIT_MANIFEST), "scan", "--build", str(self.build), "--output", str(output)]
-        self.assertEqual(subprocess.run(scan, capture_output=True).returncode, 0)
-        (self.build / "libandroid_elf_load.so").write_bytes(elf_bytes([(MARKER, True)], KIT_ID))
-        result = subprocess.run(scan, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn(MARKER, result.stderr)
-        verify = [sys.executable, str(KIT_MANIFEST), "verify", "--dir", str(self.build), "--manifest", str(output)]
-        self.assertEqual(subprocess.run(verify, capture_output=True).returncode, 1)
+        abi_report = self.root / "linux-abi.json"
+        result = self.deploy("android_base", "android_elf_load", "--abi-report", str(abi_report))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = self.manifest()
+        self.assertEqual(manifest["kit_id"], KIT_ID.decode())
+        self.assertEqual(sorted(manifest["sha256"]), ["libandroid_base.so", "libandroid_elf_load.so"])
+        self.assertEqual(manifest["linux_abi"]["glibc_ceiling"], "2.28")
+        self.assertTrue(abi_report.is_file())
+        # Mixed kit id is rejected before touching destination.
+        (self.build / "libandroid_elf_load.so").write_bytes(
+            elf_bytes([("x", True)], b"rust-kit-fedcba9876543210")
+        )
+        mixed = self.deploy("android_base", "android_elf_load")
+        self.assertEqual(mixed.returncode, 1, mixed.stderr)
+        self.assertIn("mixed-kit", mixed.stderr)
+
+    def test_all_missing_partial_and_multiple_ids_never_replace_the_last_kit(self):
+        base = self.build / "libandroid_base.so"
+        loader = self.build / "rudroid"
+        loader.write_bytes(elf_bytes(rodata=KIT_ID))
+        self.assertEqual(self.deploy("android_base", "--include-loader").returncode, 0)
+        before = {p.name: p.read_bytes() for p in self.dest.iterdir()}
+        for cap_id, loader_id in ((b"", b""), (b"", KIT_ID), (KIT_ID, b""),
+                                  (KIT_ID + b"\0rust-kit-1111111111111111", KIT_ID)):
+            with self.subTest(cap=cap_id, loader=loader_id):
+                base.write_bytes(elf_bytes(rodata=cap_id))
+                loader.write_bytes(elf_bytes(rodata=loader_id))
+                failed = self.deploy("android_base", "--include-loader")
+                self.assertEqual(failed.returncode, 1, failed.stderr)
+                self.assertIn("kit", failed.stderr)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in self.dest.iterdir()})
+
+    def test_single_member_needs_an_id_but_repeated_copies_of_one_id_are_valid(self):
+        loader = self.build / "rudroid"
+        loader.write_bytes(elf_bytes())
+        self.assertEqual(self.deploy("--include-loader").returncode, 1)
+        self.assertFalse((self.dest / MANIFEST).exists())
+        ci = KIT_ID + b"-ci-build.17"
+        loader.write_bytes(elf_bytes(rodata=ci + b"\0" + ci))
+        self.assertEqual(self.deploy("--include-loader").returncode, 0)
+        self.assertEqual(self.manifest()["kit_id"], ci.decode())
+        self.assertEqual(self.deploy("--include-loader", "android_base").returncode, 1)
+
+    def test_source_links_and_mislabeled_platforms_cannot_be_published(self):
+        cap = self.build / "libandroid_base.so"
+        saved = self.root / "source"
+        cap.rename(saved)
+        cap.symlink_to(saved)
+        self.assertEqual(self.deploy("android_base").returncode, 1)
+        cap.unlink()
+        cap.write_bytes(b"\xcf\xfa\xed\xfe" + bytes(28) + b"\0_rudroid_release_build_marker\0")
+        self.assertEqual(self.deploy("android_base").returncode, 1)
+        self.assertFalse((self.dest / MANIFEST).exists())
+
+    def test_macho_only_keeps_its_own_contract_and_cannot_mix_with_linux(self):
+        data = b"\xcf\xfa\xed\xfe" + bytes(28) + b"\0_rudroid_release_build_marker\0"
+        (self.build / "libnative.dylib").write_bytes(data)
+        self.assertEqual(self.deploy("native").returncode, 0)
+        (self.build / "libnative.dylib").write_bytes(data + KIT_ID)
+        self.assertEqual(self.deploy("native", "android_base").returncode, 1)
+
+    def test_reselect_audits_canonical_names_and_bytes_again(self):
+        source = self.build / "librudroid_android_reply_catalog.so"
+        source.write_bytes(elf_bytes(rodata=KIT_ID))
+        self.assertEqual(self.deploy("android_base", "reply_catalog").returncode, 0)
+        selected = self.dest
+        self.build, self.dest = selected, self.root / "next"
+        result = self.deploy("reply_catalog")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.members(), ["libreply_catalog.so"])
+        before = self.manifest()
+        canonical = selected / "libreply_catalog.so"
+        original = canonical.read_bytes()
+        canonical.write_bytes(original + b"drift")
+        failed = self.deploy("reply_catalog")
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("sha256", failed.stderr)
+        self.assertEqual(self.manifest(), before)
+        canonical.write_bytes(original)
+        (selected / MANIFEST).write_text("{}")
+        self.assertEqual(self.deploy("reply_catalog").returncode, 1)
+
+    def test_abi_ceiling_cannot_be_relaxed_for_kit(self):
+        self.assertNotEqual(self.deploy("android_base", "--max-glibc", "2.30").returncode, 0)
+        self.assertFalse((self.dest / MANIFEST).exists())
 
     def test_markers_match_the_loader_list(self):
         source = (SCRIPTS.parent / "host/src/lib.rs").read_text()
@@ -221,10 +296,6 @@ class DeploySelectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(marker, result.stderr)
         self.assertEqual(self.members(), [])
-        scan = subprocess.run([sys.executable, str(KIT_MANIFEST), "scan", "--build", str(self.build),
-                               "--output", str(self.root / "kit.json")], capture_output=True, text=True)
-        self.assertEqual(scan.returncode, 1, scan.stderr)
-        self.assertIn(marker, scan.stderr)
 
     def test_old_kit_without_positive_release_evidence_is_refused(self):
         data = elf_bytes((), KIT_ID)
@@ -267,22 +338,10 @@ esac
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual('--release' in record.read_text().splitlines(), release)
-        for options in (("--debug", "--release"), ("--release", "--debug"), ("--debug", "--thin-lto")):
+        for options in (("--debug", "--release"), ("--release", "--debug")):
             result = subprocess.run(['bash', str(SCRIPTS/'docker-rust.sh'), 'check', *options],
                                     env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)
-
-    def test_pgo_training_members_are_rejected_before_deployment(self):
-        marker = "rudroid_pgo_training_flush"
-        (self.build / "libandroid_base.so").write_bytes(elf_bytes([(marker, True)], KIT_ID))
-        result = self.deploy("android_base")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn(marker, result.stderr)
-        self.assertFalse((self.dest / "libandroid_base.so").exists())
-        result = subprocess.run([sys.executable, str(KIT_MANIFEST), "scan", "--build", str(self.build),
-                                 "--output", str(self.root / "train.json")], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn(marker, result.stderr)
 
 
 if __name__ == "__main__":

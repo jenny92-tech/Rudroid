@@ -45,7 +45,7 @@ extern "C" fn reflect_invoke(
     std::ptr::null_mut()
 }
 // Exercise the real JNI wrapper without entering a frame or waiting on a timeout.
-fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject) {
+fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject, has_data_pack: bool) {
     thread_local! {
         static RESULTS: std::cell::RefCell<Vec<(String, i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -117,7 +117,8 @@ fn pad_status_contract(env: JniEnv, pad: JObject, wrapper: JObject) {
     }
     let expected = vec![
         ("WorkerPack".to_owned(), 8, -2),
-        ("UnityDataAssetPack".to_owned(), 4, 0),
+        if has_data_pack { ("UnityDataAssetPack".to_owned(), 4, 0) }
+        else { ("UnityDataAssetPack".to_owned(), 8, -2) },
         ("UnityStreamingAssetsPack".to_owned(), 8, -2),
         ("MissingPack".to_owned(), 8, -2),
     ];
@@ -384,6 +385,26 @@ fn storage_contract(env: JniEnv, activity: JObject, root: &std::path::Path) {
     let parent = env.method(file_class, c"getParent", c"()Ljava/lang/String;").unwrap();
     let helper = env.find_class(c"com/unity3d/player/ReflectionHelper");
     let lookup = env.static_method(helper, c"getMethodID", c"(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/reflect/Method;").unwrap();
+    // Both Context methods must be inherited by the actual player activity.
+    let resource = env.method(class, c"getPackageResourcePath", c"()Ljava/lang/String;").unwrap();
+    let code = env.method(class, c"getPackageCodePath", c"()Ljava/lang/String;").unwrap();
+    let dead = env.new_local_ref(activity);
+    env.delete_local_ref(dead);
+    // Exercise guest CallObjectMethodA before reaching the native code_path
+    // callback. A small bare ID and a well-formed dead handle must both fail.
+    for invalid in [std::ptr::null_mut(), 0x17eusize as JObject, dead] {
+        assert!(env.call_object(invalid, resource, &[]).is_null());
+        assert!(env.exception_check());
+        env.exception_clear();
+    }
+    let base = env.call_object(activity, code, &[]);
+    let assets = env.call_object(activity, resource, &[]);
+    clean(env);
+    assert!(!base.is_null() && !assets.is_null());
+    assert_eq!(env.string_utf16(base), env.string_utf16(assets));
+    assert!(!env.string(assets).unwrap().is_empty());
+    env.delete_local_ref(assets);
+    env.delete_local_ref(base);
     let object_result = env.new_string_utf(c"()Ljava/lang/Object;");
     for (name, dir, external) in [
         (c"getFilesDir", "files 数据", false),
@@ -476,6 +497,25 @@ fn storage_contract(env: JniEnv, activity: JObject, root: &std::path::Path) {
     for local in [synthetic, exact_path, object_class] { env.delete_local_ref(local); }
     let info = env.call_object(activity, env.method(class, c"getApplicationInfo", c"()Landroid/content/pm/ApplicationInfo;").unwrap(), &[]);
     let info_class = env.get_object_class(info);
+    let expected_split = match std::env::var("RUDROID_TEST_SPLITS").unwrap().as_str() {
+        "plain" => None,
+        "apk" => Some("config.arm64_v8a.apk"),
+        _ => Some("split_UnityDataAssetPack.apk"),
+    };
+    for field in [c"splitSourceDirs", c"splitPublicSourceDirs"] {
+        let splits = env.get_object_field(info, env.get_field_id(info_class, field, c"[Ljava/lang/String;"));
+        clean(env);
+        let Some(expected_split) = expected_split else {
+            assert!(splits.is_null(), "no split or asset pack should leave {field:?} null");
+            continue;
+        };
+        assert!(!splits.is_null(), "missing {field:?}");
+        assert_eq!(env.get_array_length(splits), 1, "empty packs must be absent");
+        let first = env.get_object_array_element(splits, 0);
+        assert_eq!(PathBuf::from(env.string(first).unwrap()), root.join("gamedata").join(expected_split));
+        env.delete_local_ref(first);
+        env.delete_local_ref(splits);
+    }
     let data = env.get_object_field(info, env.get_field_id(info_class, c"dataDir", c"Ljava/lang/String;"));
     assert_eq!(PathBuf::from(env.string(data).unwrap().as_str()).canonicalize().unwrap(), root.join("data 数据").canonicalize().unwrap());
     for local in [data, info_class, info, object_result, helper, file_class, class] { env.delete_local_ref(local); }
@@ -508,14 +548,22 @@ fn configured_storage_paths_and_owners_survive_both_profile_bridges() {
     ] {
         std::fs::copy(ensure_workspace_cdylib(package, artifact), kit.join(format!("lib{name}.so"))).unwrap();
     }
-    for profile in ["unity_2021_3", "unity_6"] {
-        let fixture = root.join(profile);
+    for (profile, splits) in [
+        ("unity_2021_3", "plain"), ("unity_2021_3", "absent"),
+        ("unity_6", "plain"), ("unity_6", "absent"), ("unity_6", "apk"),
+    ] {
+        let fixture = root.join(format!("{profile}-{splits}"));
         std::fs::create_dir(&fixture).unwrap();
         let packs = fixture.join("gamedata/assetpacks");
         let aa = packs.join("UnityDataAssetPack/assets/aa");
         std::fs::create_dir_all(&aa).unwrap();
-        std::fs::write(aa.join("settings.json"), b"{}").unwrap();
+        if splits != "plain" {
+            std::fs::write(aa.join("settings.json"), b"{}").unwrap();
+        }
         std::fs::create_dir_all(packs.join("UnityStreamingAssetsPack/assets")).unwrap();
+        if splits == "apk" {
+            std::fs::write(fixture.join("gamedata/config.arm64_v8a.apk"), b"fixture").unwrap();
+        }
         if profile == "unity_6" {
             for name in ["obb 一", "obb 二"] {
                 std::fs::create_dir(fixture.join(name)).unwrap();
@@ -524,6 +572,7 @@ fn configured_storage_paths_and_owners_survive_both_profile_bridges() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["production_profiles_share_java_services_with_their_own_signatures", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
             .env("RUDROID_RESOURCE_KIT", &kit).env("RUDROID_UNITY_PROFILE", profile)
+            .env("RUDROID_TEST_SPLITS", splits)
             .env("RUDROID_STORAGE_PROBE_ROOT", &fixture).env("RUDROID_STATFS_PATH", &fixture)
             .current_dir(fixture.join("gamedata")).output().unwrap();
         assert!(output.status.success(), "{profile}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
@@ -541,9 +590,13 @@ fn production_profiles_share_java_services_with_their_own_signatures() {
     let legacy = profile == "unity_2021_3";
     let storage_root = std::env::var_os("RUDROID_STORAGE_PROBE_ROOT").map(PathBuf::from);
     let config = storage_root.as_ref().map(|_| {
+        let sources = match std::env::var("RUDROID_TEST_SPLITS").unwrap().as_str() {
+            "apk" => "android_source_dirs=['./config.arm64_v8a.apk']\n",
+            _ => "",
+        };
         let obb = if legacy { "" } else { "android_obb_dirs=['../obb 二/', '', '../obb 一/']\n" };
         rudroid_host_config::HostConfig::parse(&format!(
-            "[paths]\nandroid_files='../files 数据/'\nandroid_external_files='../external 数据/'\nandroid_cache='../cache 数据/'\nandroid_data='../data 数据/'\n{obb}[android]\nbuild.sdk='99'\n"
+            "[paths]\nandroid_files='../files 数据/'\nandroid_external_files='../external 数据/'\nandroid_cache='../cache 数据/'\nandroid_data='../data 数据/'\n{obb}{sources}[android]\nbuild.sdk='99'\n"
         )).unwrap()
     });
     host_api::install_config(config).unwrap();
@@ -830,7 +883,7 @@ fn production_profiles_share_java_services_with_their_own_signatures() {
     clean(env);
 
     if storage_root.is_some() {
-        pad_status_contract(env, pad, wrapper);
+        pad_status_contract(env, pad, wrapper, std::env::var("RUDROID_TEST_SPLITS").unwrap() != "plain");
     }
 
     let reflection = env.find_class(c"com/unity3d/player/ReflectionHelper");

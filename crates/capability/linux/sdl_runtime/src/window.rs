@@ -92,6 +92,21 @@ fn set_native_display_mode(
     if result < 0 { Err(SdlError::Window(sdl2::get_error())) } else { Ok(()) }
 }
 
+// configure_render runs after the preflight constructor returns. Keep the
+// Wayland hint live through mode selection, and restore it before SDL quits.
+#[cfg(all(feature = "vulkan", target_os = "linux"))]
+struct RestoreHint(Option<String>);
+#[cfg(all(feature = "vulkan", target_os = "linux"))]
+impl Drop for RestoreHint {
+    fn drop(&mut self) {
+        if let Some(previous) = &self.0 {
+            let _ = sdl2::hint::set("SDL_VIDEO_WAYLAND_MODE_EMULATION", previous);
+        } else {
+            let _ = sdl2::hint::set("SDL_VIDEO_WAYLAND_MODE_EMULATION", "");
+        }
+    }
+}
+
 /// Creator-owned SDL window and graphics state, pinned for process life by
 /// successful loader runs. Vulkan preflight does not draw a verification frame.
 pub struct SdlSession {
@@ -104,6 +119,8 @@ pub struct SdlSession {
     guest_vulkan: Option<Arc<super::vulkan::Graphics>>,
     #[cfg(all(feature = "vulkan", target_os = "linux"))]
     vulkan_render_attempted: bool,
+    #[cfg(all(feature = "vulkan", target_os = "linux"))]
+    _mode_hint: Option<RestoreHint>,
     /// Pinned so the GL context stays valid; never read after creation.
     _window: sdl2::video::Window,
     _sdl: sdl2::Sdl,
@@ -117,6 +134,21 @@ pub struct SdlSession {
 }
 
 impl SdlSession {
+    #[cfg(target_os = "linux")]
+    pub(super) fn drawable_size(&self) -> (u32, u32) {
+        self._window.drawable_size()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn swap_window(&self) {
+        self._window.gl_swap_window();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn granted_version(&self) -> (u8, u8) {
+        (self.report.major as u8, self.report.minor as u8)
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn configure_render(&mut self,width:i32,height:i32,sharp:i32)->Result<(),String> {
         #[cfg(feature = "vulkan")]
@@ -370,16 +402,6 @@ pub(crate) fn create_session_vulkan(width: i64, height: i64) -> Result<(SdlSessi
             "SDL rejected SDL_VIDEO_WAYLAND_MODE_EMULATION=1 for Vulkan Wayland session".into(),
         ));
     }
-    struct RestoreHint(Option<String>);
-    impl Drop for RestoreHint {
-        fn drop(&mut self) {
-            if let Some(previous) = &self.0 {
-                let _ = sdl2::hint::set("SDL_VIDEO_WAYLAND_MODE_EMULATION", previous);
-            } else {
-                let _ = sdl2::hint::set("SDL_VIDEO_WAYLAND_MODE_EMULATION", "");
-            }
-        }
-    }
     let _restore_hint = RestoreHint(previous_emulation);
     let video = sdl.video().map_err(SdlError::Window)?;
     let driver = video.current_video_driver();
@@ -415,7 +437,7 @@ pub(crate) fn create_session_vulkan(width: i64, height: i64) -> Result<(SdlSessi
     let session = SdlSession { _context: None, _window: window, _sdl: sdl, report: report.clone(),
         native_wayland_buffer: false,
         render: None, guest_graphics: None, creator: std::thread::current().id(),
-        vulkan_window: Some(native), guest_vulkan: None, vulkan_render_attempted: false };
+        vulkan_window: Some(native), guest_vulkan: None, vulkan_render_attempted: false, _mode_hint: Some(_restore_hint) };
     Ok((session, report))
 }
 
@@ -830,6 +852,8 @@ fn create_session_impl(
             guest_vulkan: None,
             #[cfg(all(feature = "vulkan", target_os = "linux"))]
             vulkan_render_attempted: false,
+            #[cfg(all(feature = "vulkan", target_os = "linux"))]
+            _mode_hint: None,
             _window: window,
             _sdl: sdl,
             report: report.clone(),

@@ -1,0 +1,41 @@
+{
+  "id": "anbernic-rk3576",
+  "label": "ANBERNIC V1.0.1 · RK3576 · Mali-G52（实验）",
+  "required_host_files": [
+    "/usr/lib/libSDL2-2.0.so.0",
+    "/usr/lib/libSDL2_ttf-2.0.so.0",
+    "/usr/share/vulkan/icd.d/rk_vk.json",
+    "/dev/mali0",
+    "/run/0-runtime-dir/wayland-1",
+    "/run/0-runtime-dir/pulse/native"
+  ],
+  "process_environment": {
+    "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/rk_vk.json",
+    "PULSE_SERVER": "unix:/run/0-runtime-dir/pulse/native",
+    "XDG_RUNTIME_DIR": "/run/0-runtime-dir",
+    "WAYLAND_DISPLAY": "wayland-1"
+  },
+  "extends": "families/mali-g52-vendor-wayland.json",
+  "bind_files": {
+    "pulse": "/run/0-runtime-dir/pulse/native",
+    "wayland": "/run/0-runtime-dir/wayland-1"
+  },
+  "graphics": {
+    "d3d9": {
+      "provider": "dxvk-sarek",
+      "components": [
+        "vulkan-wsi",
+        "dxvk-sarek"
+      ],
+      "dlls": [
+        "d3d9.dll",
+        "dxgi.dll"
+      ],
+      "status": "experimental-unverified"
+    }
+  },
+  "unsupported_graphics": {
+    "d3d10": "尚未在此环境验证 D3D10",
+    "d3d12": "尚无此机型已适配的 D3D12 实现"
+  }
+}

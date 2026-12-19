@@ -19,9 +19,9 @@ fn axis_endpoints_and_hysteresis_preserve_physical_motion() {
 }
 #[test]
 fn direction_aliases_and_defaults_preserve_reference_trigger_buttons() {
-    assert_eq!(direction("DPAD_LEFT"), Some(2));
-    assert_eq!(direction("dpup"), Some(0));
-    assert_eq!(direction("bad"), None);
+    assert_eq!(rudroid_host_config::parse_dpad_direction("DPAD_LEFT"), Some(2));
+    assert_eq!(rudroid_host_config::parse_dpad_direction("dpup"), Some(0));
+    assert_eq!(rudroid_host_config::parse_dpad_direction("bad"), None);
     let p = InputPolicy::default();
     assert_eq!(p.axes[8], Some(104));
     assert_eq!(p.axes[9], Some(105));

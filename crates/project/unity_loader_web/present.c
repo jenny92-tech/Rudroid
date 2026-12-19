@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "settings.h"
+#include "../../capability/linux/status_hud/gles.h"
 #include <GLES3/gl3.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -94,47 +95,49 @@ static void present(Settings s) {
   // The shared tile is opaque and top-down. Reuse the staging texture
   // only when the complete tile fits and unpack state is safe.
   static bool first = true;
-  enum { SIDE = 480, BYTES = SIDE * SIDE * 4 };
+  enum { SIDE = 480 };
+  extern const unsigned char rudroid_web_frame[SIDE * SIDE * 4];
   if (first && s.width >= SIDE && s.height >= SIDE) {
     first = false;
-    FILE *brand = fopen("startup.rgba", "rb");
-    if (brand) {
-      unsigned char *pixels = malloc(BYTES);
-      bool valid = pixels && fread(pixels, 1, BYTES, brand) == BYTES &&
-                   fgetc(brand) == EOF && !ferror(brand);
-      fclose(brand);
-      GLint unpack, stride, rows, cols;
-      pglGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
-      pglGetIntegerv(GL_UNPACK_ROW_LENGTH, &stride);
-      pglGetIntegerv(GL_UNPACK_SKIP_ROWS, &rows);
-      pglGetIntegerv(GL_UNPACK_SKIP_PIXELS, &cols);
-      if (valid && !unpack && !stride && !rows && !cols) {
-        // Linear blits sample the neighboring texels at the tile boundary.
-        // Clear the staging texture too, so no original frame leaks through.
-        GLfloat bg[] = {pixels[0]/255.f, pixels[1]/255.f, pixels[2]/255.f, 1};
-        pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb);
-        pglClearBufferfv(GL_COLOR, 0, bg);
-        pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-        pglGetIntegerv(GL_TEXTURE_BINDING_2D, &t);
-        pglBindTexture(GL_TEXTURE_2D, tex);
-        pglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SIDE, SIDE, GL_RGBA,
-                         GL_UNSIGNED_BYTE, pixels);
-        pglBindTexture(GL_TEXTURE_2D, t);
-        free(pixels);
-        pglClearBufferfv(GL_COLOR, 0, bg);
-        int side = width < height ? width : height;
-        int x = (width - side) / 2, y = (height - side) / 2;
-        pglBlitFramebuffer(0, SIDE, SIDE, 0, x, y, x+side, y+side,
-                           GL_COLOR_BUFFER_BIT, GL_LINEAR);
-        fprintf(stderr, "Unity Web: startup mascot submitted\n");
-        goto color_restore;
-      }
-      free(pixels);
+    const unsigned char *pixels = rudroid_web_frame;
+    GLint unpack, stride, rows, cols;
+    pglGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
+    pglGetIntegerv(GL_UNPACK_ROW_LENGTH, &stride);
+    pglGetIntegerv(GL_UNPACK_SKIP_ROWS, &rows);
+    pglGetIntegerv(GL_UNPACK_SKIP_PIXELS, &cols);
+    if (!unpack && !stride && !rows && !cols) {
+      // Linear blits sample the neighboring texels at the tile boundary.
+      // Clear the staging texture too, so no original frame leaks through.
+      GLfloat bg[] = {pixels[0]/255.f, pixels[1]/255.f, pixels[2]/255.f, 1};
+      pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb);
+      pglClearBufferfv(GL_COLOR, 0, bg);
+      pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+      pglGetIntegerv(GL_TEXTURE_BINDING_2D, &t);
+      pglBindTexture(GL_TEXTURE_2D, tex);
+      pglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SIDE, SIDE, GL_RGBA,
+                       GL_UNSIGNED_BYTE, pixels);
+      pglBindTexture(GL_TEXTURE_2D, t);
+      pglClearBufferfv(GL_COLOR, 0, bg);
+      int side = width < height ? width : height;
+      int x = (width - side) / 2, y = (height - side) / 2;
+      pglBlitFramebuffer(0, SIDE, SIDE, 0, x, y, x+side, y+side,
+                         GL_COLOR_BUFFER_BIT, GL_LINEAR);
+      fprintf(stderr, "Unity Web: startup mascot submitted\n");
+      goto color_restore;
     }
   }
   pglBlitFramebuffer(0, 0, source_w, source_h, rect.x, rect.y, rect.x + rect.w,
                      rect.y + rect.h, GL_COLOR_BUFFER_BIT,
                      s.nearest ? GL_NEAREST : GL_LINEAR);
+  // Only gameplay reaches this point. Leave the brand frame untouched.
+  static int overlay = -1;
+  static uint64_t frames;
+  if (overlay < 0)
+    overlay = portkit_gles_init(get);
+  if (overlay) {
+    pglBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    portkit_gles_draw(width, height, frames++, 1);
+  }
   // Crusty bypasses the compositor cursor. Draw after scaling in output pixels.
   static int fd = -2;
   if (fd == -2) {
@@ -212,6 +215,7 @@ restore:
   pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst);
 }
 // Limit swap starts, so rendering and GPU blocking count toward the budget.
+__attribute__((visibility("default")))
 void crusty_glXSwapBuffers(void *d, unsigned long w) {
   static Settings s;
 

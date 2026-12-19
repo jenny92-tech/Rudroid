@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# INPUT:  cargo build output dir (lib*.so/lib*.dylib and optional rudroid-unity-loader),
+# INPUT:  cargo build output or selected kit, optionally locked by --expect-manifest,
 #         capability id list or --from-profile file, an optional existing deploy dir's
 #         .deploy-select-manifest.json, kit_markers.py, linux_abi.py
 # OUTPUT:  deploy dir (exact member set of lib<id>.* plus optional loader exe) +
@@ -53,6 +53,10 @@ Ticket 58 semantics:
   (`../x`) or an unreadable one is refused before anything is touched.
 - Artifacts exporting a test-only symbol (kit_markers.py: `cargo test`
   feature-unified builds) are refused; deploy from a `cargo build` output.
+- Each Linux ELF member, including the loader, must carry exactly one
+  distinct kit ID, identical across the selection. A selected source uses
+  canonical names and its receipt is checked against the audited bytes.
+  --expect-manifest also pins a selection to a trusted deployment receipt.
 - Linux ELF members must pass the static ARM64/glibc audit before any copy;
   default maximum direct glibc requirement is 2.28 (`--max-glibc` can lower it).
   Host SDL/EGL/driver dependencies still need target-side verification.
@@ -64,6 +68,7 @@ Ticket 58 semantics:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -73,11 +78,11 @@ import tempfile
 from pathlib import Path
 
 from kit_markers import production_build_issue
-from linux_abi import AbiError, DEFAULT_GLIBC_MAX, audit_file
+from linux_abi import AbiError, DEFAULT_GLIBC_MAX, audit_elf, version_tuple
 
 MANIFEST_NAME = ".deploy-select-manifest.json"
 MANIFEST_FORMAT = 1
-LOADER_NAME = "rudroid-unity-loader"
+LOADER_NAME = "rudroid"
 # Same main.rs; either cargo [[bin]] satisfies --include-loader.
 LOADER_CANDIDATES = (LOADER_NAME, "rudroid-loader")
 KIT_ID_RE = re.compile(rb"rust-kit-[0-9a-f]{16}(?:-ci-[0-9A-Za-z._-]{1,64})?")
@@ -88,20 +93,6 @@ KIT_ID_RE = re.compile(rb"rust-kit-[0-9a-f]{16}(?:-ci-[0-9A-Za-z._-]{1,64})?")
 ID_ARTIFACT_ALIASES = {
     "reply_catalog": "rudroid_android_reply_catalog",
 }
-
-
-def artifact_for(build_dir: Path, cap_id: str) -> Path | None:
-    artifact_id = ID_ARTIFACT_ALIASES.get(cap_id, cap_id)
-    candidates = [
-        build_dir / f"lib{artifact_id}.so",
-        build_dir / f"lib{artifact_id}.dylib",
-        build_dir / f"{artifact_id}.so",
-        build_dir / f"{artifact_id}.dylib",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
 
 
 def ids_from_profile(profile: Path) -> list[str]:
@@ -132,22 +123,16 @@ def is_plain_name(name: str) -> bool:
     )
 
 
-def read_managed(dest: Path) -> list[str] | None:
-    """Managed member names, or None when there is no manifest (pre-58 dir).
-
-    A manifest that exists but is unreadable or names anything other than a
-    bare file name is refused: re-deploy would otherwise delete files it
-    never wrote (`../outside/victim`) or silently forget its members.
-    """
-    manifest_path = dest / MANIFEST_NAME
-    if not manifest_path.exists():
-        return None
+def read_manifest(manifest_path: Path) -> dict:
+    """Destinations can have incomplete intent records. Never follow paths
+    from a manifest outside the managed directory."""
+    if manifest_path.is_symlink():
+        raise DeployError(f"expected a regular deploy manifest: {manifest_path}")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
         raise DeployError(
-            f"cannot read deploy manifest {manifest_path}: {err}; "
-            "remove it to redeploy (unknown files are then left in place)"
+            f"cannot read deploy manifest {manifest_path}: {err}"
         )
     if not isinstance(manifest, dict):
         manifest = {}
@@ -161,13 +146,65 @@ def read_managed(dest: Path) -> list[str] | None:
             + ", ".join(repr(name) for name in invalid)
             + "; refusing to touch them"
         )
-    return list(managed)
+    return manifest
 
 
-def write_manifest(dest: Path, managed: list[str], ids: list[str], loader: str | None) -> None:
+def verify_receipt(path: Path, hashes: dict[str, str], kit_id: str | None, abi: dict) -> None:
+    """A source may be a superset, but never an interrupted deployment.
+    Verify the requested subset against freshly audited files, including
+    reply_catalog under its deployed name, before writing anything."""
+    receipt = read_manifest(path)
+    ids, loader = receipt.get("ids"), receipt.get("loader")
+    if (not isinstance(ids, list) or not all(isinstance(i, str) and is_plain_name(i) for i in ids)
+            or len(set(ids)) != len(ids) or loader not in (None, LOADER_NAME)):
+        raise DeployError(f"invalid deployment inventory: {path}")
+    managed = receipt["managed"]
+    expected = {f"lib{i}.so" if abi else f"lib{i}.dylib" for i in ids}
+    if loader:
+        expected.add(loader)
+    recorded = receipt.get("sha256")
+    if (len(managed) != len(expected) or set(managed) != expected
+            or not isinstance(recorded, dict) or set(recorded) != expected
+            or not hashes.keys() <= expected):
+        raise DeployError(f"incomplete deployment manifest or missing members: {path}")
+    if receipt.get("kit_id") != kit_id:
+        raise DeployError(f"kit_id mismatch: {path}")
+    for name, digest in hashes.items():
+        if recorded[name] != digest:
+            raise DeployError(f"sha256 mismatch for {name}: {path}")
+    if abi:
+        report = receipt.get("linux_abi")
+        if (not isinstance(report, dict) or report.get("format") != 1
+                or not isinstance(report.get("glibc_ceiling"), str)
+                or version_tuple(report["glibc_ceiling"]) > version_tuple(DEFAULT_GLIBC_MAX)
+                or not isinstance(report.get("members"), dict) or set(report["members"]) != expected
+                or any(report["members"][name] != audit for name, audit in abi.items())):
+            raise DeployError(f"missing or mismatched Linux ABI evidence: {path}")
+        ceiling = version_tuple(report["glibc_ceiling"])
+        if any(audit["glibc_max_required"] and version_tuple(audit["glibc_max_required"]) > ceiling
+               for audit in abi.values()):
+            raise DeployError(f"Linux ABI requirement exceeds recorded ceiling: {path}")
+
+
+def write_manifest(
+    dest: Path,
+    managed: list[str],
+    ids: list[str],
+    loader: str | None,
+    *,
+    kit_id: str | None = None,
+    sha256: dict[str, str] | None = None,
+    linux_abi: dict | None = None,
+) -> None:
     """Atomically replace the manifest: temp file + fsync + rename (+ dir
     fsync), so a crash leaves the old or the new manifest, never a torn one."""
-    manifest = {"format": MANIFEST_FORMAT, "managed": managed, "ids": ids, "loader": loader}
+    manifest: dict = {"format": MANIFEST_FORMAT, "managed": managed, "ids": ids, "loader": loader}
+    if kit_id is not None:
+        manifest["kit_id"] = kit_id
+    if sha256 is not None:
+        manifest["sha256"] = dict(sorted(sha256.items()))
+    if linux_abi is not None:
+        manifest["linux_abi"] = linux_abi
     fd, temp = tempfile.mkstemp(prefix=MANIFEST_NAME + ".", suffix=".tmp", dir=dest)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -190,25 +227,15 @@ def write_manifest(dest: Path, managed: list[str], ids: list[str], loader: str |
         os.close(dir_fd)
 
 
-def resolve_artifact(build_dir: Path, cap_id: str, listing: set[str]) -> Path | None:
-    """Like artifact_for, but case-exact: on a case-insensitive build dir
-    (APFS/exFAT) `Android_base` must not resolve to `libandroid_base.so`."""
-    artifact_id = ID_ARTIFACT_ALIASES.get(cap_id, cap_id)
-    candidates = [
-        build_dir / f"lib{artifact_id}.so",
-        build_dir / f"lib{artifact_id}.dylib",
-        build_dir / f"{artifact_id}.so",
-        build_dir / f"{artifact_id}.dylib",
-    ]
-    for candidate in candidates:
-        if candidate.name in listing and candidate.is_file():
-            return candidate
+def resolve_artifact(build_dir: Path, cap_id: str, listing: set[str], selected: bool) -> Path | None:
+    """Resolve case-exactly even on APFS/exFAT. Only raw builds use aliases."""
+    stem = cap_id if selected else ID_ARTIFACT_ALIASES.get(cap_id, cap_id)
+    for prefix in (("lib",) if selected else ("lib", "")):
+        for extension in ("so", "dylib"):
+            candidate = build_dir / f"{prefix}{stem}.{extension}"
+            if candidate.name in listing and candidate.is_file():
+                return candidate
     return None
-
-
-def _kit_ids_in_file(path: Path) -> list[str]:
-    data = path.read_bytes()
-    return sorted({match.decode("ascii") for match in KIT_ID_RE.findall(data)})
 
 
 def deploy(args: argparse.Namespace, ids: list[str]) -> int:
@@ -233,10 +260,11 @@ def deploy(args: argparse.Namespace, ids: list[str]) -> int:
             )
 
     listing = {entry.name for entry in build_dir.iterdir()}
+    selected = MANIFEST_NAME in listing
     resolved: list[tuple[str, Path]] = []
     missing: list[str] = []
     for cap_id in ids:
-        artifact = resolve_artifact(build_dir, cap_id, listing)
+        artifact = resolve_artifact(build_dir, cap_id, listing, selected)
         if artifact is None:
             missing.append(cap_id)
         else:
@@ -256,67 +284,82 @@ def deploy(args: argparse.Namespace, ids: list[str]) -> int:
         deployed_name = f"lib{cap_id}{artifact.suffix}"
         members.append((deployed_name, artifact))
     if args.include_loader:
-        loader = next((build_dir / name for name in LOADER_CANDIDATES if (build_dir / name).is_file()), None)
+        candidates = (LOADER_NAME,) if selected else LOADER_CANDIDATES
+        loader = next((build_dir / name for name in candidates
+                       if name in listing and (build_dir / name).is_file()), None)
         if loader is None:
             raise DeployError(
                 f"--include-loader requested but none of {LOADER_CANDIDATES} exist in {build_dir}; "
-                "build the workspace (rudroid-unity-loader / rudroid-loader bins)"
+                "build the workspace (rudroid / rudroid-loader bins)"
             )
-        # Deploy under the historical launcher name regardless of which bin was built.
+        # Deploy under the canonical executable name regardless of which bin was built.
         members.append((LOADER_NAME, loader))
 
-    production_issues = [
-        f"{artifact.name}: {issue}"
-        for _, artifact in members
-        if (issue := production_build_issue(artifact)) is not None
-    ]
-    if production_issues:
-        raise DeployError(
-            "refusing artifacts without production Release identity (Debug/test-feature/PGO training/old builds): "
-            + "; ".join(production_issues)
-            + " — rebuild through docker-rust.sh without --pgo-generate"
-        )
-
-    # Verify kit-wide runtime_build_id homogeneity when any member carries a kit id.
-    member_kit_ids: dict[str, list[str]] = {}
-    for deployed_name, artifact in members:
-        found = _kit_ids_in_file(artifact)
+    # Check the same bytes for Release symbols, kit identity, ABI and digest.
+    # Every Linux member needs positive evidence even when *all* IDs are gone.
+    member_sha256: dict[str, str] = {}
+    member_ids: dict[str, str | None] = {}
+    abi_members: dict[str, dict] = {}
+    for name, artifact in members:
+        if artifact.is_symlink():
+            raise DeployError(f"refusing symlinked kit member: {artifact.name}")
+        data = artifact.read_bytes()
+        issue = production_build_issue(data)
+        if issue:
+            raise DeployError(f"refusing artifact without production Release identity: {artifact.name}: "
+                              f"{issue} — rebuild through docker-rust.sh build --release")
+        member_sha256[name] = hashlib.sha256(data).hexdigest()
+        found = {match.decode("ascii") for match in KIT_ID_RE.findall(data)}
         if len(found) > 1:
-            raise DeployError(
-                f"refusing artifact with multiple kit ids: {artifact.name} ({', '.join(found)})"
-            )
-        member_kit_ids[deployed_name] = found
-    present_ids = {found[0] for found in member_kit_ids.values() if found}
-    if present_ids:
-        missing_kit = [name for name, found in member_kit_ids.items() if not found]
-        if missing_kit or len(present_ids) > 1:
-            detail = ", ".join(
-                f"{name}={found[0] if found else '<none>'}" for name, found in member_kit_ids.items()
-            )
-            raise DeployError(f"refusing mixed-kit selection before staging: {detail}")
-
-    # Linux ELF deployments get a conservative ABI ceiling before any destination
-    # mutation. Mach-O deployments keep their existing independent contract.
-    linux_members = 0
-    for _, artifact in members:
-        with artifact.open("rb") as handle:
-            is_elf = handle.read(4) == b"\x7fELF"
-        if is_elf:
+            raise DeployError(f"refusing artifact with multiple kit ids: {artifact.name}")
+        member_ids[name] = next(iter(found), None)
+        is_linux = data.startswith(b"\x7fELF")
+        if name != LOADER_NAME and is_linux != name.endswith(".so"):
+            raise DeployError(f"binary platform and deployed extension disagree: {name}")
+        if is_linux:
+            if not found:
+                raise DeployError(f"missing kit id in Linux member: {artifact.name}")
+            if version_tuple(args.max_glibc) > version_tuple(DEFAULT_GLIBC_MAX):
+                raise DeployError(f"Linux kit glibc ceiling may not exceed {DEFAULT_GLIBC_MAX}", 2)
             try:
-                audit_file(artifact, args.max_glibc)
+                abi_members[name] = audit_elf(data, args.max_glibc)
             except AbiError as error:
-                raise DeployError(f"Linux ABI audit rejected deployment: {error}") from error
-            linux_members += 1
-    if linux_members:
-        print(f"Linux ABI audit: {linux_members} ARM64 members, glibc ceiling {args.max_glibc} (direct dependencies)")
+                raise DeployError(f"Linux ABI audit rejected deployment: {artifact.name}: {error}") from error
+
+    if abi_members and len(abi_members) != len(members):
+        raise DeployError("cannot mix Linux and Mach-O members in one kit")
+    if len(set(member_ids.values())) != 1:
+        raise DeployError(f"refusing mixed-kit selection before staging: {member_ids}")
+    kit_id = next(iter(member_ids.values()))
+    if selected:
+        verify_receipt(build_dir / MANIFEST_NAME, member_sha256, kit_id, abi_members)
+    if args.expect_manifest:
+        verify_receipt(args.expect_manifest, member_sha256, kit_id, abi_members)
+
+    linux_abi_report = (
+        {
+            "format": 1,
+            "glibc_ceiling": args.max_glibc,
+            "scope": "direct ELF requirements; audit target SDL/EGL/drivers separately",
+            "members": dict(sorted(abi_members.items())),
+        }
+        if abi_members
+        else None
+    )
+    if abi_members:
+        print(f"Linux ABI audit: {len(abi_members)} ARM64 members, glibc ceiling {args.max_glibc} (direct dependencies)")
+    if kit_id:
+        print(f"kit_id={kit_id} members={len(members)}")
 
     dest = Path(args.dest)
     try:
         dest.mkdir(parents=True, exist_ok=True)
     except OSError as err:
         raise DeployError(f"cannot create deploy dir {dest}: {err}") from err
-    previous_managed = read_managed(dest)
-    if previous_managed is None:
+    receipt = dest / MANIFEST_NAME
+    if receipt.exists() or receipt.is_symlink():
+        previous_managed = read_manifest(receipt)["managed"]
+    else:
         previous_managed = []
         selected_names = {name for name, _ in members}
         legacy_paths = [
@@ -350,6 +393,8 @@ def deploy(args: argparse.Namespace, ids: list[str]) -> int:
         for deployed_name, artifact in members:
             source = staging / deployed_name
             shutil.copy2(artifact, source)
+            if hashlib.sha256(source.read_bytes()).hexdigest() != member_sha256[deployed_name]:
+                raise DeployError(f"kit member changed during staging: {artifact.name}")
             staged.append((source, dest / deployed_name))
         # Intent record before the first rename: whatever the moves leave on
         # disk is tracked, so a crash or a failed rename is cleaned by the
@@ -388,7 +433,19 @@ def deploy(args: argparse.Namespace, ids: list[str]) -> int:
 
     # The manifest records what is actually on disk: undeletable stale
     # members stay managed so the next deploy retries them.
-    write_manifest(dest, new_managed + kept, cap_ids, loader_name)
+    write_manifest(
+        dest,
+        new_managed + kept,
+        cap_ids,
+        loader_name,
+        kit_id=kit_id,
+        sha256=member_sha256,
+        linux_abi=linux_abi_report,
+    )
+    if args.abi_report and linux_abi_report is not None:
+        args.abi_report.write_text(
+            json.dumps(linux_abi_report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
     return 1 if kept else 0
 
 
@@ -406,10 +463,14 @@ def main() -> int:
     parser.add_argument("--from-profile", type=Path, help="file with one capability id per line")
     parser.add_argument("--max-glibc", default=DEFAULT_GLIBC_MAX,
                         help="maximum direct GNU ELF requirement; default 2.28, use e.g. 2.17 for older firmware")
+    parser.add_argument("--expect-manifest", type=Path,
+                        help="require selected members to match a trusted deploy-select manifest")
+    parser.add_argument("--abi-report", type=Path,
+                        help="optional path to also write standalone Linux ABI audit JSON")
     parser.add_argument(
         "--include-loader",
         action="store_true",
-        help="also deploy the rudroid-unity-loader executable from the build dir",
+        help="also deploy the rudroid executable from the build dir",
     )
     parser.add_argument("ids", nargs="*", help="capability ids to deploy (see crates/docs/MIGRATION-MAP.md)")
     args = parser.parse_args()
@@ -431,6 +492,9 @@ def main() -> int:
     except DeployError as err:
         print(f"error: {err}", file=sys.stderr)
         return err.code
+    except (OSError, AbiError) as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

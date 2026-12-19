@@ -91,6 +91,7 @@ fn model() -> (Fixture, Box<BoxedI32>, usize, usize) {
         (std::mem::offset_of!(Manager, enabled), boolean),
     ] {
         f.fields.push(Box::new(F {
+            name: CString::new(format!("f_{offset}")).unwrap(),
             offset,
             kind,
             flags: 0,
@@ -145,7 +146,7 @@ fn touch_null_collection_and_elements_are_safe_and_valid_stock_setter_is_preserv
         x: [0; 10],
         q: [0; 128],
         result_x: [0; 2],
-        result_q: [0; 32],
+        result_q: [0; 64],
     };
     frame.x[0] = &mut o as *mut _ as u64;
     frame.x[1] = 1;

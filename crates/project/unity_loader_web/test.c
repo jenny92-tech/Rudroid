@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "../../common/joydev.h"
+#include "../../capability/linux/joydev/joydev.h"
 // Standalone settings and live-reload test. Run beside the unmodified example.
 #include "settings.h"
 #include <assert.h>

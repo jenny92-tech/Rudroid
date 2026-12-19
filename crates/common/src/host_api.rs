@@ -363,6 +363,17 @@ impl HostApiV0 {
         (self.config_get_f64)(HostStr::new(key), fallback)
     }
 
+    /// Linux path including its terminating NUL. Read one extra byte to
+    /// distinguish an exact fit from a truncated prefix in the string ABI.
+    pub fn config_path(&self, key: &CStr) -> Option<String> {
+        let value = self.config_string(key, PATH_CAPACITY + 1)?;
+        if value.len() >= PATH_CAPACITY {
+            self.log_error(c"PATHS", &format!("overlong path for {key:?}"));
+            return None;
+        }
+        Some(value)
+    }
+
     /// String config value read through a `capacity`-byte buffer (longer
     /// values are truncated, like the reference getter); `None` when absent.
     pub fn config_string(&self, key: &CStr, capacity: usize) -> Option<String> {
@@ -603,3 +614,19 @@ unsafe impl ServiceContract for HostConfigTomlV1 {
 #[cfg(test)]
 #[path = "../tests/unit/host_api_copy_semantics_tests.rs"]
 mod copy_semantics_tests;
+
+/// Linux path buffer size including the terminating NUL.
+pub const PATH_CAPACITY: usize = 4096;
+
+/// SDL GameController button ordinals, independent of guest device enumeration.
+#[repr(C)]
+pub struct PadButtonsV1 {
+    pub read: extern "C" fn() -> u32,
+    pub left_stick: extern "C" fn() -> u32,
+}
+
+// SAFETY: unique service identifier and immutable C ABI table, pinned by host.
+unsafe impl ServiceContract for PadButtonsV1 {
+    const NAME: &'static CStr = c"rudroid.input.pad_buttons.v1";
+    const ABI_VERSION: u32 = 1;
+}

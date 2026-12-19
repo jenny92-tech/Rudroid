@@ -594,7 +594,7 @@ pub extern "C" fn rudroid_sdl_graphics_features() -> u64 {
         return 0;
     }
     let linux_gles = if cfg!(all(feature = "sdl", target_os = "linux")) {
-        GLES_SCALE | GLES_SHARP | GLES_SHADER | GLES_TEXTURE
+        GLES_SCALE | GLES_SHARP | GLES_SHADER | GLES_TEXTURE | GLES_SHADER_CACHE
     } else {
         0
     };
@@ -846,4 +846,77 @@ pub extern "C" fn rudroid_sdl_audio_calls(pump: *const c_void) -> usize {
 #[no_mangle]
 pub extern "C" fn rudroid_sdl_audio_destroy(pump: *mut c_void) {
     drop(AUDIO_PUMPS.remove(pump));
+}
+
+/// Check or precompile a GLSL shader corpus into `cache_root` for the live GLES driver.
+///
+/// # Safety
+/// `cache_root` and `corpus_path` must be valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn rudroid_sdl_shader_cache_run(
+    cache_root: *const c_char,
+    corpus_path: *const c_char,
+    major: i32,
+    minor: i32,
+    policy_bits: u32,
+    check_only: c_int,
+    out: Option<&mut rudroid_common::sdl_abi::CRudroidShaderCacheReport>,
+) -> c_int {
+    let Some(out) = out else {
+        set_last_error("shader_cache_run requires an out report pointer");
+        return -1;
+    };
+    if cache_root.is_null() || corpus_path.is_null() {
+        set_last_error("shader_cache_run requires non-null cache_root and corpus_path");
+        return -1;
+    }
+    #[cfg(all(feature = "sdl", target_os = "linux"))]
+    {
+        // SAFETY: caller guarantees valid NUL-terminated strings for this call.
+        let (cache_root, corpus_path) = unsafe {
+            let root = match CStr::from_ptr(cache_root).to_str() {
+                Ok(s) if !s.is_empty() => std::path::PathBuf::from(s),
+                _ => {
+                    set_last_error("shader_cache_run received invalid cache_root");
+                    return -1;
+                }
+            };
+            let corpus = match CStr::from_ptr(corpus_path).to_str() {
+                Ok(s) if !s.is_empty() => std::path::PathBuf::from(s),
+                _ => {
+                    set_last_error("shader_cache_run received invalid corpus_path");
+                    return -1;
+                }
+            };
+            (root, corpus)
+        };
+        let policy = super::shader_policy::Policy {
+            gles2: (policy_bits & 1) != 0,
+            refraction: (policy_bits & 2) != 0,
+            skip: (policy_bits & 4) != 0,
+        };
+        match super::shader_precompile::run(
+            &cache_root,
+            &corpus_path,
+            major.clamp(1, 3) as u8,
+            minor.clamp(0, 9) as u8,
+            policy,
+            check_only != 0,
+        ) {
+            Ok(report) => {
+                *out = report;
+                0
+            }
+            Err(error) => {
+                set_last_error(&error);
+                -1
+            }
+        }
+    }
+    #[cfg(not(all(feature = "sdl", target_os = "linux")))]
+    {
+        let _ = (cache_root, corpus_path, major, minor, policy_bits, check_only, out);
+        set_last_error("shader_cache_run requires Linux with the `sdl` feature enabled");
+        -1
+    }
 }

@@ -1,0 +1,12 @@
+# Minimal shared host/device texture recipe (upstream-compatible after materialize).
+# Authoring source of truth for Rudroid; `convert_recipe.materialize` emits convert.json.
+
+steps = ["textures"]
+
+[textures]
+scale = 1.0
+block = [6, 6]
+quality = "medium"
+mode = "search"
+mips = "keep"
+threads = 2

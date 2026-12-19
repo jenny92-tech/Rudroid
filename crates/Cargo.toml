@@ -37,6 +37,7 @@ members = [
     "capability/unity/profile_2022_3",
     "capability/unity/profile_6",
     "capability/unity/il2cpp_hook",
+    "capability/unity/plugin_lua",
     "capability/unity/memory_policy",
     "capability/unity/gamepatch/silksong",
     "capability/unity/gamepatch/hollow_knight",
@@ -47,8 +48,9 @@ members = [
     "project/unity_loader_web",
 ]
 
-# Fixture crates: own [workspace] and lock file, built on demand by tests, never shipped.
+# Independent projects & fixture crates: own [workspace] and lock file, never shipped inside runtime kits.
 exclude = [
+    "project/unity_tools",
     "project/unity_loader/tests/fixtures/audio_policy_capability",
     "project/unity_loader/tests/fixtures/descriptor_capability",
     "project/unity_loader/tests/fixtures/dummy_capability",

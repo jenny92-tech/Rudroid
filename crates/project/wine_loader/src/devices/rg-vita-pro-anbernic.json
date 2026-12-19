@@ -1,0 +1,21 @@
+{
+  "id": "rg-vita-pro-anbernic",
+  "label": "RG VITA Pro · ANBERNIC（实验）",
+  "display_size": [
+    1080,
+    1920
+  ],
+  "controller_device": "/dev/input/by-path/platform-singleadc-joypad-event-joystick",
+  "detect": {
+    "machine": "aarch64",
+    "os_id": "ANBERNIC",
+    "os_version": "V1.0.1",
+    "compatible": "rockchip,rk3576",
+    "required_files": [
+      "/dev/mali0",
+      "/dev/input/by-path/platform-singleadc-joypad-event-joystick",
+      "/run/0-runtime-dir/wayland-1"
+    ]
+  },
+  "extends": "families/anbernic-rk3576.json"
+}

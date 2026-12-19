@@ -48,6 +48,9 @@ typedef struct {uintptr_t base,end;_Atomic uint8_t *state;_Atomic uint64_t *gen;
 #endif
 typedef struct { uintptr_t base, end; _Atomic uint8_t *state; _Atomic uint64_t *gen; size_t cap; _Atomic int live; NvnDirtySummary summary;
 #ifdef DM_LINUX_HOST
+#ifdef DM_LINUX_SOULKNIGHT
+    uint64_t registration;
+#endif
     _Atomic uint64_t watch_token;
     _Atomic(ControlWatch *) control_watch;
 #endif
@@ -194,7 +197,8 @@ static void dirty_initialize(void) {
 }
 static void add_range(const void *mem, size_t size,uint64_t watch_token) {
     static pthread_once_t once=PTHREAD_ONCE_INIT;if(pthread_once(&once,dirty_initialize))die("dirty tracker initialization failed");
-    atomic_fetch_add(&g_adds_total, 1);
+    uint64_t registration=atomic_fetch_add(&g_adds_total,1)+1;
+    (void)registration;
     pthread_mutex_lock(&g_slot_mu);
     int n = atomic_load(&g_nr);
     int slot = -1;
@@ -230,6 +234,9 @@ static void add_range(const void *mem, size_t size,uint64_t watch_token) {
     }
     r->base = base; r->end = end; r->state = state; r->gen = gen;
 #ifdef DM_LINUX_HOST
+#ifdef DM_LINUX_SOULKNIGHT
+    r->registration=registration;
+#endif
     r->watch_token=watch_token;
     atomic_store(&r->control_watch,NULL);
 #else
@@ -391,6 +398,31 @@ void nvn_dirty_remove_range(const void *mem) {
     }
     pthread_mutex_unlock(&g_slot_mu);
 }
+#ifdef DM_LINUX_SOULKNIGHT
+/* A cached boundary comparison needs the SAME tracking lifetime and a
+ * protected, unchanged interior. The caller compares every byte on both
+ * partial pages separately. Never trust an untracked, busy or recycled slot.
+ * Called from the renderer only, never the fault handler. */
+uint64_t nvn_dirty_edge_registration(const void *addr,size_t len,size_t page,uint64_t stamp) {
+    uintptr_t a=address_of(addr);
+    if(!page||page!=g_pg||len<2*page||len%page||!(a%page))return 0;
+    uint64_t id=0;
+    pthread_mutex_lock(&g_slot_mu);
+    range_t *r=find(a);
+    if(r&&!r->watch_token&&len<=r->end-a){
+        uintptr_t first=(a-r->base)>>g_shift,last=(a+len-1-r->base)>>g_shift;
+        id=r->registration;
+        for(uintptr_t i=first;i<=last;i++){
+            if(atomic_load(&r->state[i])!=PG_PROT||
+               (i!=first&&i!=last&&atomic_load(&r->gen[i])>stamp)){
+                id=0;break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+    return id;
+}
+#endif
 int nvn_dirty_tracked(const void *addr, size_t len) {
     uintptr_t a=address_of(addr);range_t *r = find(a); return r && len<=r->end-a;
 }

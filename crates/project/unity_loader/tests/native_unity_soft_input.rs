@@ -1,4 +1,4 @@
-//! INPUT:  trusted production shared VM/framework/legacy Unity profile DSOs
+//! INPUT:  trusted production shared VM/framework/Unity profile DSOs
 //! OUTPUT:  text ownership, exact keyboard ABI, input routing and reentrant close checks
 //! POS:    isolated handheld keyboard acceptance without native game data or saves
 use rudroid_common::jni_env::{Arg,JObject,JniEnv,Native};
@@ -84,14 +84,18 @@ fn clear_pending(env:JniEnv)->JObject{
 fn units(value:&str)->Vec<u16>{value.encode_utf16().collect()}
 
 #[test]
-#[ignore = "requires production RUDROID_RESOURCE_KIT; one isolated legacy-profile VM process"]
+#[ignore = "requires production RUDROID_RESOURCE_KIT; one isolated profile VM process"]
 fn production_soft_input_owns_text_routes_keys_and_preserves_reentrant_keyboard(){
     std::env::remove_var("BD_SOFT_INPUT_DEFAULT");std::env::remove_var("BD_SOFT_INPUT_FORCE_DEFAULT");
     std::env::remove_var("BD_SOFT_INPUT_CONFIRM_KEYS");std::env::remove_var("BD_SOFT_INPUT_CANCEL_KEYS");
     let kit=PathBuf::from(std::env::var_os("RUDROID_RESOURCE_KIT").unwrap());host_api::install_config(None).unwrap();let host=host_api::table();
+    let profile=std::env::var("RUDROID_UNITY_PROFILE").unwrap_or_else(|_|"unity_2021_3".into());
+    assert!(matches!(profile.as_str(),"unity_2021_3"|"unity_2022_3"|"unity_6"));
+    let engine=format!("lib{profile}.so");
+    let owner=if profile=="unity_6"{c"com/unity3d/player/UnityPlayerForActivityOrService"}else{PLAYER};
     // SAFETY: trusted same-kit production libraries, process-pinned for every callback.
     let libraries:Vec<_>=unsafe {[
-        "libplatform_log_stderr.so","libreply_catalog.so","libandroid_jni_vm.so","libandroid_base.so","libunity_2021_3.so",
+        "libplatform_log_stderr.so","libreply_catalog.so","libandroid_jni_vm.so","libandroid_base.so",engine.as_str(),
     ].iter().map(|name|std::mem::ManuallyDrop::new(libloading::Library::new(kit.join(name)).unwrap())).collect()};
     for phase in [Phase::EarlyInit,Phase::RegisterJni,Phase::Init]{for library in &libraries {
         // SAFETY: pinned production phase entries share this Host API's exact ABI.
@@ -99,12 +103,15 @@ fn production_soft_input_owns_text_routes_keys_and_preserves_reentrant_keyboard(
     }}
     assert!(!(runtime::registered_profile().unwrap().prepare.unwrap()(Some(host))).is_null());let env=host.java_vm().unwrap().get_env(0x10006).unwrap();
     let class=env.find_class(PLAYER);let activity=env.get_static_object_field(class,env.get_static_field_id(class,c"currentActivity",c"Landroid/app/Activity;"));
+    env.delete_local_ref(class);
     let activity_class=env.get_object_class(activity);let player=env.get_object_field(activity,env.get_field_id(activity_class,c"mUnityPlayer",c"Lcom/unity3d/player/UnityPlayer;"));
-    assert_eq!(env.register_class(PLAYER,&[
+    assert_eq!(env.register_class(owner,&[
         Native::new1(c"nativeSetInputString",c"(Ljava/lang/String;)V",text),Native::new2(c"nativeSetInputSelection",c"(II)V",selection),
         Native::new1(c"nativeSetKeyboardIsVisible",c"(Z)V",visible),Native::new0(c"nativeSoftInputClosed",c"()V",closed),
         Native::new0(c"nativeSoftInputCanceled",c"()V",canceled),Native::new1(c"nativeInjectEvent",c"(Landroid/view/InputEvent;)Z",injected),
     ]),0);
+    let class=env.get_object_class(player);
+    let expected=env.find_class(owner);assert!(env.is_instance_of(player,expected));env.delete_local_ref(expected);
     let text_field=env.get_field_id(class,c"_rudroidSoftInputText",c"Ljava/lang/String;");
     open(env,player,"a🎮z",3);assert!(!env.exception_check());assert_eq!(*TEXT.lock().unwrap(),units("a🎮"));
     assert_eq!(SELECTION.load(Ordering::SeqCst),3);assert!(VISIBLE.load(Ordering::SeqCst));
@@ -154,7 +161,7 @@ fn production_soft_input_owns_text_routes_keys_and_preserves_reentrant_keyboard(
     drop(input);
     // Unity 2022 registers the second shape. Both the passthrough and a fresh
     // cached pump adapter must select it and provide the Java default mode 0.
-    assert_eq!(env.register_class(PLAYER,&[Native::new2(c"nativeInjectEvent",c"(Landroid/view/InputEvent;I)Z",injected_with_mode)]),0);
+    assert_eq!(env.register_class(owner,&[Native::new2(c"nativeInjectEvent",c"(Landroid/view/InputEvent;I)Z",injected_with_mode)]),0);
     let mode_count=MODE_INJECTED.load(Ordering::SeqCst);
     key(env,player,1,97);
     assert_eq!(MODE_INJECTED.load(Ordering::SeqCst),mode_count+1,"soft-input passthrough uses the two-argument shape");
@@ -220,5 +227,57 @@ fn production_soft_input_owns_text_routes_keys_and_preserves_reentrant_keyboard(
     env.exception_clear();
     for local in [after,before,prior,probe,unsupported_receiver,unsupported]{env.delete_local_ref(local);}
     assert!(!env.exception_check());
+
+    // Prove real cross-DSO discovery, without needing a GPU or a guest APK.
+    use rudroid_common::keyboard_overlay::{KeyboardFrame,KeyboardOverlay};
+    static FRAME:Mutex<Option<KeyboardFrame>>=Mutex::new(None);
+    extern "C" fn display(frame:Option<&KeyboardFrame>)->bool{
+        *FRAME.lock().unwrap()=frame.copied();true
+    }
+    assert!(host.register_service_typed(&KeyboardOverlay{present:display}));
+    open(env,player,"",8);
+    let tap=|code|{key(env,player,0,code);key(env,player,1,code);};
+    tap(20);tap(22);tap(96);
+    key(env,player,0,103);tap(96);key(env,player,1,103);
+    key(env,player,0,104);tap(96);tap(22);tap(96);key(env,player,1,104);
+    // R1 latches symbols. Releasing L2 returns to @, not the letters page.
+    assert_eq!(FRAME.lock().unwrap().unwrap().page,2);
+    assert_eq!(FRAME.lock().unwrap().unwrap().focus,4);
+    tap(103);
+    assert_eq!(FRAME.lock().unwrap().unwrap().focus,11);
+    key(env,player,0,105);tap(96);key(env,player,1,105);tap(96);
+    assert_eq!(*TEXT.lock().unwrap(),units("w@12Ww"));
+    assert_eq!(&FRAME.lock().unwrap().unwrap().preview[..6],b"******");
+    tap(100);assert!(TEXT.lock().unwrap().is_empty());tap(100);
+    tap(99);tap(108);
+    assert_eq!(*TEXT.lock().unwrap(),units("w@12W"));
+    assert!(FRAME.lock().unwrap().is_none());
+    open(env,player,"",8);tap(97);assert!(FRAME.lock().unwrap().is_none());
     for local in [player,activity_class,activity,class]{env.delete_local_ref(local);}
+}
+
+#[test]
+#[cfg(all(target_os="linux",target_arch="aarch64"))]
+fn workspace_keyboard_bridge(){
+    use rudroid_test_support::cargo::ensure_workspace_cdylib;
+    let dir=std::env::temp_dir().join(format!("soft-input-{}",std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for (package,artifact,name) in [
+        ("rudroid-linux-log-stderr","platform_log_stderr","platform_log_stderr"),
+        ("rudroid-android-reply-catalog","rudroid_android_reply_catalog","reply_catalog"),
+        ("rudroid-android-jni-vm","android_jni_vm","android_jni_vm"),
+        ("rudroid-android-framework","android_base","android_base"),
+        ("rudroid-unity-profile-2021-3","unity_2021_3","unity_2021_3"),
+        ("rudroid-unity-profile-2022-3","unity_2022_3","unity_2022_3"),
+        ("rudroid-unity-profile-6","unity_6","unity_6"),
+    ]{
+        std::fs::copy(ensure_workspace_cdylib(package,artifact),dir.join(format!("lib{name}.so"))).unwrap();
+    }
+    for profile in ["unity_2021_3","unity_2022_3","unity_6"]{
+    let status=std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact","production_soft_input_owns_text_routes_keys_and_preserves_reentrant_keyboard","--ignored","--nocapture"])
+        .env("RUDROID_RESOURCE_KIT",&dir).env("RUDROID_UNITY_PROFILE",profile).status().unwrap();
+    assert!(status.success(),"{profile}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

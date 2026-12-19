@@ -5,10 +5,10 @@ use super::*;
 
 #[test]
 fn backend_features_require_their_owner_and_known_bits() {
-    for bits in [1<<63, GLES, VULKAN, SDL2|VULKAN_SCALE, SDL2|GLES_SHARP] {
+    for bits in [1<<63, GLES, VULKAN, SDL2|VULKAN_SCALE, SDL2|GLES_SHARP, SDL2|GLES_SHADER_CACHE] {
         assert!(tokens(bits).is_err(), "{bits:#x}");
     }
     assert_eq!(tokens(0).unwrap(), "");
-    assert_eq!(tokens(SDL2|GLES|GLES_SCALE|VULKAN|VULKAN_SCALE|VULKAN_LINEAR).unwrap(),
-        "sdl2,gles,gles-scale,vulkan,vulkan-scale,vulkan-linear");
+    assert_eq!(tokens(SDL2|GLES|GLES_SCALE|GLES_SHADER_CACHE|VULKAN|VULKAN_SCALE|VULKAN_LINEAR).unwrap(),
+        "sdl2,gles,gles-scale,gles-shader-cache,vulkan,vulkan-scale,vulkan-linear");
 }

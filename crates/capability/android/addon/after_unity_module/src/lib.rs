@@ -129,7 +129,7 @@ pub(crate) extern "C" fn on_unity_loaded(event: Option<&RudroidModuleEvent>, use
         api_log(state, "repeated unity module event; already attempted (idempotent)");
         return;
     }
-    let Some(game_files) = state.api.config_string(c"paths.game_files", 512).filter(|value| !value.is_empty()) else {
+    let Some(game_files) = state.api.config_path(c"paths.game_files").filter(|value| !value.is_empty()) else {
         api_log(
             state,
             "paths.game_files not configured; guest library presence unknown \

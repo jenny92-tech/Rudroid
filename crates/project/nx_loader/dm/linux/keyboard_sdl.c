@@ -35,47 +35,13 @@ int dm_linux_keyboard_request(const char *initial,int max_units,int name,int num
 }
 int dm_linux_keyboard_active(void){pthread_mutex_lock(&lock);int value=active||drain;pthread_mutex_unlock(&lock);return value;}
 
-/* Hand-authored 5x7 glyphs, row bits from left to right. No font/runtime dependency. */
-static const uint8_t alphabet[26][7]={
- {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},
- {30,17,17,17,17,17,30},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},
- {14,17,16,23,17,17,14},{17,17,17,31,17,17,17},{31,4,4,4,4,4,31},
- {7,2,2,2,18,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},
- {17,27,21,21,17,17,17},{17,25,25,21,19,19,17},{14,17,17,17,17,17,14},
- {30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},
- {15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},
- {17,17,17,17,17,10,4},{17,17,17,21,21,21,10},{17,17,10,4,10,17,17},
- {17,17,10,4,4,4,4},{31,1,2,4,8,16,31}};
-static const uint8_t digits[10][7]={
- {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},
- {30,1,1,14,1,1,30},{2,6,10,18,31,2,2},{31,16,16,30,1,1,30},
- {14,16,16,30,17,17,14},{31,1,2,4,8,8,8},{14,17,17,14,17,17,14},
- {14,17,17,15,1,1,14}};
-static const uint8_t lowercase[26][7]={
- {0,0,14,1,15,17,15},{16,16,30,17,17,17,30},{0,0,14,16,16,17,14},
- {1,1,15,17,17,17,15},{0,0,14,17,31,16,14},{6,8,8,30,8,8,8},
- {0,0,15,17,15,1,14},{16,16,30,17,17,17,17},{4,0,12,4,4,4,14},
- {2,0,6,2,2,18,12},{16,16,18,20,24,20,18},{12,4,4,4,4,4,14},
- {0,0,26,21,21,21,21},{0,0,30,17,17,17,17},{0,0,14,17,17,17,14},
- {0,0,30,17,30,16,16},{0,0,15,17,15,1,1},{0,0,22,25,16,16,16},
- {0,0,15,16,14,1,30},{8,8,30,8,8,9,6},{0,0,17,17,17,19,13},
- {0,0,17,17,17,10,4},{0,0,17,17,21,21,10},{0,0,17,10,4,10,17},
- {0,0,17,17,15,1,14},{0,0,31,2,4,8,31}};
+#include "../../../../capability/linux/soft_keyboard/glyphs.h"
 static void color(int r,int g,int b){SDL_SetRenderDrawColor(renderer,(Uint8)r,(Uint8)g,(Uint8)b,255);}
 static void box(int x,int y,int w,int h){SDL_Rect rect={x,y,w,h};SDL_RenderFillRect(renderer,&rect);}
 static void text(int x,int y,const char *s,int scale){
     for(;*s;s++,x+=6*scale){
         unsigned char c=(unsigned char)*s;const uint8_t *rows=NULL;uint8_t special[7]={0};
-        if(c>='a'&&c<='z')rows=lowercase[c-'a'];
-        else if(c>='A'&&c<='Z')rows=alphabet[c-'A'];
-        else if(c>='0'&&c<='9')rows=digits[c-'0'];
-        else {switch(c){
-            case '-':special[3]=31;break;case '_':special[6]=31;break;
-            case '.':special[6]=4;break;case ':':special[2]=special[5]=4;break;
-            case '/':special[1]=1;special[2]=2;special[3]=4;special[4]=8;special[5]=16;break;
-            case '+':special[2]=special[4]=4;special[3]=14;break;
-            case ' ':break;default:special[0]=special[6]=31;special[1]=special[5]=17;break;
-        }rows=special;}
+        rows=keyboard_glyph(c,special);
         for(int row=0;row<7;row++)for(int col=0;col<5;col++)if(rows[row]&(1u<<(4-col)))
             box(x+col*scale,y+row*scale,scale,scale);
     }
@@ -87,11 +53,10 @@ static void draw(void){
     char display[45];size_t n=strlen(model.text);snprintf(display,sizeof display,"%s",model.text+(n>40?n-40:0));
     text(56,123,*display?display:"_",3);
     color(196,203,214);text(42,190,model.name?"2-15 LETTERS. OPTIONAL ONE - OR _.":"USE CONTROLLER OR A CONNECTED KEYBOARD",2);
-    static const char rows[4][11]={"ABCDEFGHIJ","KLMNOPQRST","UVWXYZ-_ .","0123456789"};
     for(int row=0;row<4;row++)for(int col=0;col<10;col++){
         int selected=model.row==row&&model.col==col;
         color(selected?142:39,selected?111:46,selected?58:59);box(40+col*88,236+row*66,80,56);
-        char glyph[]={rows[row][col],0};if(model.lower&&glyph[0]>='A'&&glyph[0]<='Z')glyph[0]+='a'-'A';
+        char glyph[]={dm_kbd_at(&model,row,col),0};
         color(248,244,225);text(70+col*88,253+row*66,glyph,3);
     }
     static const char *labels[]={"DEL","CASE","SPACE","OK","CANCEL"};
@@ -102,8 +67,9 @@ static void draw(void){
     }
     color(246,145,112);text(42,583,model.error,2);
     color(214,220,230);text(42,624,"D-PAD/STICK MOVE   A TYPE   X DELETE",2);
-    text(42,655,"START OK   B CANCEL   SELECT/Y CASE",2);
-    color(231,197,119);text(720,190,model.lower?"LOWER CASE":"UPPER CASE",2);
+    text(42,655,model.name?"START OK   B CANCEL   SELECT/Y CASE":"START OK   B CANCEL   Y SPACE",2);
+    text(42,683,model.name?"L1 CASE   R2 HOLD FOR CAPS":"L1 CASE   R1 SYMBOLS   L2 DIGITS   R2 HOLD FOR CAPS",2);
+    color(231,197,119);text(720,190,model.shift?"UPPER CASE":model.symbols?"SYMBOLS":model.lower?"LOWER CASE":"UPPER CASE",2);
     SDL_RenderPresent(renderer);
     if(!dm_vk_linux_keyboard_present(owner,canvas->pixels,canvas->w,canvas->h,canvas->pitch))model.result=-1;
     dirty=0;
@@ -158,8 +124,10 @@ int dm_linux_keyboard_tick(SDL_Window *game,uint64_t buttons,int32_t lx,int32_t 
         }
         if(!armed){if(!buttons)armed=1;}
         else {
-            uint64_t edge=buttons&~previous,dirs=buttons&0xf000;
-            if(dirs&&!(previous&0xf000))repeat_at=now+380;
+            int shift=!!(buttons&(1ull<<9));
+            if(model.shift!=shift){model.shift=shift;dirty=1;}
+            uint64_t edge=buttons&~previous,dirs=buttons&0xf004;
+            if(dirs&&!(previous&0xf004))repeat_at=now+380;
             else if(dirs&&(int32_t)(now-repeat_at)>=0){edge|=dirs;repeat_at=now+110;}
             if(edge){dm_kbd_press(&model,edge);dirty=1;}
         }

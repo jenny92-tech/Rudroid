@@ -31,25 +31,8 @@ fn string<'a>(doc: &'a HostConfig, key: &str, default: &'a str) -> Option<&'a st
 }
 
 fn binding<'a>(doc: &'a HostConfig, slot: &str) -> Option<&'a str> {
-    let (button, default) = if SLOTS[8..].contains(&slot) {
-        let value = string(doc, &format!("input.dpad_remap.{slot}"), slot)?.to_ascii_lowercase();
-        let dir = value.strip_prefix("dpad_").or_else(|| value.strip_prefix("dp")).unwrap_or(&value);
-        if !SLOTS[8..].contains(&dir) {
-            return None;
-        }
-        (format!("dp{dir}"), format!("DPAD_{dir}"))
-    } else {
-        let name = match slot {
-            "select" if doc.node("input.remap.back").is_some() => "back",
-            "l1" if doc.node("input.remap.l1").is_none() => "leftshoulder",
-            "r1" if doc.node("input.remap.r1").is_none() => "rightshoulder",
-            _ => slot,
-        };
-        (name.to_owned(), format!("BUTTON_{slot}"))
-    };
-    let name = string(doc, &format!("input.remap.{button}"), &default)?.to_ascii_uppercase();
-    let code = name.strip_prefix("KEYCODE_").unwrap_or(&name);
-    let fallback = match code {
+    let code = doc.resolve_input_keycode(slot)?;
+    let fallback = match code.as_str() {
         "DPAD_UP" => "up",
         "DPAD_DOWN" => "down",
         "DPAD_LEFT" => "left",

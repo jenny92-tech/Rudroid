@@ -51,7 +51,10 @@ def _font_metadata(env):
     for obj in objects:
         owner = resource_basename(obj.assets_file.name).lower()
         if owner not in checked_owners:
-            internal_resource_name(getattr(env, "file", None), obj.assets_file.name)
+            # Standalone SerializedFile.files is keyed by numeric object IDs.
+            container = getattr(env, "file", None)
+            if not isinstance(container, SerializedFile):
+                internal_resource_name(container, obj.assets_file.name)
             checked_owners.add(owner)
         key = (owner, obj.path_id)
         if key in index:

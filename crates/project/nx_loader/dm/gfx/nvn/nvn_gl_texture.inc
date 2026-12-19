@@ -1,6 +1,9 @@
 // INPUT: NVN texture/sampler snapshots and Tegra block-linear guest bytes.
 // OUTPUT: GLES immutable storage, decoded uploads and explicit view exclusions.
 // POS: Texture half of the optional GLES verification backend.
+#ifdef DM_LINUX_SOULKNIGHT
+#include "../../linux/soulknight_ns/resolution_policy.h"
+#endif
 static int gl_format(unsigned f,GLenum *internal,GLenum *format,GLenum *type,unsigned *bpp){
     if(f==NVN_FORMAT_R16){*internal=L.norm16?GL_R16_EXT:GL_R32F;*format=GL_RED;*type=L.norm16?GL_UNSIGNED_SHORT:GL_FLOAT;*bpp=L.norm16?2:4;return 1;}
 #define F(n,i,e,t,b) case NVN_FORMAT_##n:*internal=GL_##i;*format=GL_##e;*type=GL_##t;*bpp=b;return 1
@@ -285,28 +288,6 @@ static void gl_capture(unsigned width,unsigned height){
     char path[1400];snprintf(path,sizeof path,"%s/frame-%08llu.ppm",root,(unsigned long long)L.presents);FILE *f=fopen(path,"wb");if(!f)gl_stop("capture file",errno);fprintf(f,"P6\n%u %u\n255\n",width,height);
     for(unsigned y=0;y<height;y++){const uint8_t *source=pixels+(size_t)(height-y-1)*row;for(unsigned x=0;x<width;x++)memcpy(rgb+x*3,source+x*4,3);if(fwrite(rgb,3,width,f)!=width)gl_stop("capture write",0);}if(fclose(f)||unlink(request))gl_stop("capture commit",errno);free(rgb);free(pixels);
 }
-static void gl_status_hud(unsigned output_width,unsigned output_height){
-    static GLuint texture,fbo;static uint8_t *pixels;static unsigned width,height;
-    DmLinuxHudRect rect;if(!dm_linux_status_hud_rect(output_width,output_height,&rect))return;
-    unsigned w=rect.width,h=rect.height;
-    glActiveTexture(GL_TEXTURE0+L.max_tex-1);glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
-    glPixelStorei(GL_UNPACK_ALIGNMENT,1);glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_IMAGE_HEIGHT,0);
-    glPixelStorei(GL_UNPACK_SKIP_PIXELS,0);glPixelStorei(GL_UNPACK_SKIP_ROWS,0);glPixelStorei(GL_UNPACK_SKIP_IMAGES,0);
-    int resized=w!=width||h!=height;
-    if(!texture){glGenTextures(1,&texture);glGenFramebuffers(1,&fbo);}
-    glBindTexture(GL_TEXTURE_2D,texture);
-    if(resized){
-        uint8_t *next=realloc(pixels,(size_t)w*h*4);if(!next)gl_stop("status HUD allocation",(uint64_t)w*h*4);
-        pixels=next;width=w;height=h;glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
-    }
-    if(dm_linux_status_hud_pixels(pixels,width,height,0,gl_now(),L.presents)||resized)
-        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);glReadBuffer(GL_COLOR_ATTACHMENT0);
-    if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)gl_stop("status HUD framebuffer",0);
-    glBlitFramebuffer(0,0,width,height,rect.x,output_height-rect.y,
-        rect.x+width,output_height-rect.y-height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
-    glBindFramebuffer(GL_FRAMEBUFFER,0);
-}
 uint64_t mtl_present(const tex_t *source,double period,const int crop[4]){
     (void)period;mtl_init();gl_enter();GlTexture *t=gl_texture(source,0);if(!t)gl_stop("presentation image unavailable",source?source->serial:0);
     gl_queries_end();glBindFramebuffer(GL_READ_FRAMEBUFFER,L.read_fbo);gl_attach(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,t,NULL);glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -317,14 +298,19 @@ uint64_t mtl_present(const tex_t *source,double period,const int crop[4]){
     if(L.vi_crop[2]>0&&L.vi_crop[3]>0){int right=x+w,bottom=y+h;if(L.vi_crop[0]>x)x=L.vi_crop[0];if(L.vi_crop[1]>y)y=L.vi_crop[1];
         if(L.vi_crop[0]+L.vi_crop[2]<right)right=L.vi_crop[0]+L.vi_crop[2];if(L.vi_crop[1]+L.vi_crop[3]<bottom)bottom=L.vi_crop[1]+L.vi_crop[3];w=right-x;h=bottom-y;}
     if(x<0||y<0||w<=0||h<=0||(uint64_t)x+w>source->d.width||(uint64_t)y+h>source->d.height||width<=0||height<=0)gl_stop("present crop bounds",w);
-    int dw=width,dh=height;if((uint64_t)dw*h>(uint64_t)dh*w)dw=(int)((uint64_t)dh*w/h);else dh=(int)((uint64_t)dw*h/w);
+    int dw=width,dh=height,fit_w=w,fit_h=h;
+#ifdef DM_LINUX_SOULKNIGHT
+    soul_scanout_ratio(&soul_render_size,&fit_w,&fit_h);
+#endif
+    if((uint64_t)dw*fit_h>(uint64_t)dh*fit_w)dw=(int)((uint64_t)dh*fit_w/fit_h);
+    else dh=(int)((uint64_t)dw*fit_h/fit_w);
     if(dw<1)dw=1;if(dh<1)dh=1;int dx=(width-dw)/2,dy=(height-dh)/2;
     if(dw!=width||dh!=height){glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);}
     glBlitFramebuffer(x,y,x+w,y+h,dx,L.origin?dy+dh:dy,dx+dw,L.origin?dy:dy+dh,GL_COLOR_BUFFER_BIT,GL_NEAREST);glBindFramebuffer(GL_FRAMEBUFFER,0);L.target_valid=0;
     static int previous[4];int rect[4]={x,y,w,h};if(!L.presents||memcmp(previous,rect,sizeof rect)){
         fprintf(stderr,"[nvn-gles] PRESENT_RECT crop=%d,%d,%d,%d texture=%u,%u destination=%d,%d,%d,%d output=%d,%d\n",x,y,w,h,source->d.width,source->d.height,dx,dy,dw,dh,width,height);memcpy(previous,rect,sizeof rect);}
     if(L.classic_enabled)dm_linux_native_hd_world_frame(L.classic_world_frame,L.presents+1);L.classic_world_frame=0;
-    L.presents++;gl_status_hud((unsigned)width,(unsigned)height);gl_capture(width,height);SDL_GL_SwapWindow(L.window);gl_check("present");
+    L.presents++;portkit_gles_draw((unsigned)width,(unsigned)height,L.presents,1);gl_capture(width,height);SDL_GL_SwapWindow(L.window);gl_check("present");
     /* Present also reads the guest source image. The next translated fence
      * may publish the same submit ordinal, so complete that read before this
      * job returns. SwapWindow alone proves neither this GPU completion nor

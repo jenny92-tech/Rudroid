@@ -1,14 +1,15 @@
-/* One selected size from the reviewed 4:3 family, preserving the original predicate
+/* One size derived from the initial drawable. Preserve the original predicate
  * and its NZCV for every other request. x9 is dead at this title-bound site. */
 #pragma once
 #include <stdint.h>
+#include "resolution_policy.h"
 static int soul_aspect_branch(uintptr_t from,uintptr_t to,uint32_t *out) {
     int64_t delta=(int64_t)to-(int64_t)from;
     if((from|to)&3||delta<-(1ll<<27)||delta>(1ll<<27)-4)return 0;
     *out=0x14000000u|((uint32_t)(delta/4)&0x03ffffffu);return 1;
 }
 static int soul_aspect_stub_size(uint32_t out[10],uintptr_t address,uintptr_t resume,unsigned width,unsigned height) {
-    if(!((width==640&&height==480)||(width==480&&height==360)||(width==320&&height==240)))return 0;
+    if(!soul_extra_aspect(width,height))return 0;
     uint32_t code[10]={
         0xd53b4209, /* mrs x9,nzcv */
         0x710a02bf, /* cmp w21,#640 */

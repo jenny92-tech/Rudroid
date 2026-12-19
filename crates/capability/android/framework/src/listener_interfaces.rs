@@ -29,11 +29,7 @@ fn forward(env: JniEnv, object: JObject, interface: &CStr, name: &CStr,
     }
 }
 fn integer(env: JniEnv, value: i32) -> JObject {
-    let class = env.find_class(c"java/lang/Integer");
-    let boxed = env.method(class, c"<init>", c"(I)V").map_or(std::ptr::null_mut(),
-        |ctor| env.new_object(class, ctor, &[Arg::int(value)]));
-    env.delete_local_ref(class);
-    boxed
+    rudroid_common::jni_abi::box_integer(env, value)
 }
 extern "C" fn location(env: JniEnv, object: JObject, location: JObject) {
     forward(env, object, LOCATION, c"onLocationChanged", c"(Landroid/location/Location;)V",

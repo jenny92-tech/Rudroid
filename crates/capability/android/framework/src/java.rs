@@ -16,16 +16,11 @@ const ANDROID_SDK_INT: i32 = 26;
 fn configured(host: &rudroid_common::host_api::HostApiV0, key: &CStr, fallback: &CStr) -> String {
     host.config_string(key, 4096).unwrap_or_else(|| fallback.to_string_lossy().into_owned())
 }
-pub(super) fn cached_string(env: JniEnv, cache: &OnceLock<usize>, key: &CStr, fallback: &CStr, canonical: bool) -> *mut c_void {
+pub(super) fn cached_string(env: JniEnv, cache: &OnceLock<usize>, key: &CStr, fallback: &CStr) -> *mut c_void {
     let global = *cache.get_or_init(|| {
         let Some(host) = super::HOST.get() else { return 0; };
         let value = configured(host, key, fallback);
-        let path = if canonical {
-            std::path::Path::new(&value).canonicalize().ok()
-                .map(|p| p.to_string_lossy().into_owned())
-        } else { None };
-        let value = path.as_deref().unwrap_or(&value);
-        let local = super::preferences::string(env,value);
+        let local = super::preferences::string(env,&value);
         let result = env.new_global_ref(local);
         env.delete_local_ref(local);
         result as usize
@@ -35,27 +30,13 @@ pub(super) fn cached_string(env: JniEnv, cache: &OnceLock<usize>, key: &CStr, fa
 }
 
 extern "C" fn package_name(env: JniEnv, _context: JObject) -> JObject {
-    cached_string(env, &PACKAGE, c"package.packageName", c"package.name.not.defined", false)
+    cached_string(env, &PACKAGE, c"package.packageName", c"package.name.not.defined")
 }
 extern "C" fn code_path(env: JniEnv, _context: JObject) -> JObject {
-    if let Some(global)=CODE_PATH.get() {
-        return if *global==0 {std::ptr::null_mut()}else{env.new_local_ref(*global as *mut c_void)};
-    }
-    // An explicitly supplied APK or extracted directory is authoritative. Tree detection
-    // remains the compatibility fallback for existing handheld configurations.
-    let configured=configured(super::HOST.get().unwrap(),c"paths.android_package_code",c"");
-    if std::path::Path::new(&configured).is_file() || std::path::Path::new(&configured).is_dir() {
-        return cached_string(env,&CODE_PATH,c"paths.android_package_code",c"",true);
-    }
-    for path in [".","gamedata"] {
-        if std::path::Path::new(path).join("assets/bin/Data").is_dir() {
-            let fallback = if path == "." { c"." } else { c"gamedata" };
-            // A detected extracted Unity root overrides placeholder APK paths,
-            // preserving the existing loader/config contract.
-            return cached_string(env,&CODE_PATH,c"org.rudroid.detected_code_root",fallback,true);
-        }
-    }
-    cached_string(env,&CODE_PATH,c"paths.android_package_code",c"./path_not_defined_code",true)
+    singleton(env, &CODE_PATH, || {
+        let Some(host) = super::HOST.get() else { return std::ptr::null_mut() };
+        super::preferences::string(env, &package_code_path(host).code().to_string_lossy())
+    })
 }
 extern "C" fn class_loader(env: JniEnv, context: JObject) -> JObject {
     let class = env.get_object_class(context);
@@ -105,6 +86,9 @@ pub(super) fn register(env: JniEnv) -> i32 {
     let context = [
         Native::new0(c"getApplicationContext", c"()Landroid/content/Context;", application_context),
         Native::new0(c"getPackageCodePath", c"()Ljava/lang/String;", code_path),
+        // The primary APK (or extracted base) owns both code and resources here.
+        // Split assets keep their own resolver. Never alias method names globally.
+        Native::new0(c"getPackageResourcePath", c"()Ljava/lang/String;", code_path),
         Native::new0(c"getPackageName", c"()Ljava/lang/String;", package_name),
         Native::new0(c"getClassLoader", c"()Ljava/lang/ClassLoader;", class_loader),
     ];
@@ -332,10 +316,13 @@ fn obb_file(env: JniEnv, class: JObject, host: &rudroid_common::host_api::HostAp
         configured(host, c"paths.android_external_files", c".")
     } else {
         let Ok(key) = CString::new(format!("paths.android_obb_dirs.{index}")) else { return std::ptr::null_mut(); };
-        let Some(value) = host.config_string(&key, 4096).filter(|value| !value.is_empty()) else { return std::ptr::null_mut(); };
+        let Some(value) = host.config_path(&key).filter(|value| !value.is_empty()) else { return std::ptr::null_mut(); };
         value
     };
-    let path = absolute(std::path::Path::new(&value));
+    let resolved = absolute(std::path::Path::new(&value));
+    // A fallback is a writable files directory and must retain its own identity.
+    let path = if fallback { resolved.as_path() } else { package_code_path(host).obb(&resolved) };
+    rudroid_common::diagnostic!("[PATHS] getObbDirs[{index}] {}", path.display());
     let file = env.alloc_object(class);
     if !file.is_null() {
         set_string_field(env, file, c"path", super::preferences::string(env, &path.to_string_lossy()));
@@ -618,5 +605,5 @@ extern "C" fn find_library(env:JniEnv,_loader:JObject,name:JObject)->JObject {
     env.new_local_ref(name)
 }
 extern "C" fn storage_state(env:JniEnv,_class:JObject)->JObject {
-    cached_string(env,&STORAGE_STATE,c"android.storage_state",c"mounted",false)
+    cached_string(env,&STORAGE_STATE,c"android.storage_state",c"mounted")
 }

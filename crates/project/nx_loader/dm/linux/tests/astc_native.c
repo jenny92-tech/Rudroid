@@ -80,6 +80,11 @@ int main(int argc,char **argv) {
         copy_b2t(&transfer);G.state.copy_stride=0;mtl_sub_commit();
         read_blocks(&source,0,actual,64);REQUIRE(!memcmp(actual,blocks,64));
         read_blocks(&source,1,actual,16);REQUIRE(!memcmp(actual,blocks,16));
+        /* A partial final block row still occupies just one row of blocks.
+         * The padded source stride must not leak into the packed GPU image. */
+        dm_vk_write_texels(&other,NULL,&region,padded,48,96);
+        read_blocks(&other,0,actual,64);REQUIRE(!memcmp(actual,blocks,64));
+        read_blocks(&other,1,actual,16);REQUIRE(!memcmp(actual,blocks+16,16));
         mtl_tex_release(&source);mtl_tex_release(&other);mtl_tex_release(&dst);
     }
     mtl_pool_del(memory);free(memory);

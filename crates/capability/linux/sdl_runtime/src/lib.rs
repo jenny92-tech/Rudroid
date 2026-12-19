@@ -152,6 +152,10 @@ mod gles_policy;
 #[cfg(all(feature="sdl",target_os="linux"))]
 mod shader_policy;
 #[cfg(all(feature="sdl",target_os="linux"))]
+mod shader_cache;
+#[cfg(all(feature="sdl",target_os="linux"))]
+mod shader_precompile;
+#[cfg(all(feature="sdl",target_os="linux"))]
 mod shader_state;
 #[cfg(all(feature="sdl",target_os="linux"))]
 mod texture_policy;
@@ -162,6 +166,8 @@ mod texture_state;
 mod jni_audio;
 #[cfg(all(feature = "sdl", target_os = "linux"))]
 mod jni_input;
+#[cfg(all(feature="sdl",target_os="linux",target_arch="aarch64"))]
+mod keyboard_overlay;
 #[cfg(all(feature="sdl",target_os="linux"))]
 mod input_policy;
 #[cfg(all(feature = "sdl", target_os = "linux"))]
@@ -198,12 +204,15 @@ pub extern "C" fn rudroid_plugin_register_jni(
             if let Err(error)=gles_identity::configure(api) {rudroid_common::error!("[SDL] {error}");return -1;}
             if let Err(error)=gles_policy::configure(api) {rudroid_common::error!("[SDL] {error}");return -1;}
             shader_policy::configure(api);
+            shader_cache::configure(api);
             if let Err(error)=texture_policy::configure(api) {rudroid_common::error!("[SDL] {error}");return -1;}
         }
         render_thread::configure(api);
         if jni_audio::register(api) != 0 {
             return -1;
         }
+        #[cfg(target_arch="aarch64")]
+        let _ = api.register_service_typed(&keyboard_overlay::SERVICE);
         jni_input::register(api)
     }
     #[cfg(not(all(feature = "sdl", target_os = "linux")))]

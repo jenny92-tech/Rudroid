@@ -6,6 +6,8 @@
 import json
 from pathlib import Path
 
+from linux_abi import is_aarch64_elf_header
+
 MANIFEST = "VkLayer_window_system_integration.json"
 LIBRARY = "libVkLayer_window_system_integration.so"
 
@@ -20,6 +22,6 @@ def wsi_files(directory):
         raise ValueError("WSI manifest must use the bundled relative library")
     with library.open("rb") as stream:
         header = stream.read(20)
-    if len(header) != 20 or header[:6] != bytes.fromhex("7f454c460201") or int.from_bytes(header[18:20], "little") != 183:
+    if not is_aarch64_elf_header(header, require_version=False):
         raise ValueError("requires an ARM64 Linux WSI library")
     return manifest, library

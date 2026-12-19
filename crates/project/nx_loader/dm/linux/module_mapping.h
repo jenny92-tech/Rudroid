@@ -2,6 +2,7 @@
 // OUTPUT: Private file prefix and anonymous tail with identical initial bytes.
 // POS: Linux module backing; relocations cannot change the input file.
 #pragma once
+#include "sparse_copy.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -27,10 +28,15 @@ static inline void *dm_linux_module_file_map(const char *path,size_t file_limit,
     size_t limit=file_limit<(size_t)st.st_size?file_limit:(size_t)st.st_size;
     size_t prefix=limit&~((size_t)page-1);
     if(prefix&&mmap(image,prefix,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_FIXED,fd,0)==MAP_FAILED)goto failed;
+    /* Direct pread would dirty every zero-filled page of a prepared BSS.
+     * Stage a bounded chunk; short reads and an unaligned EOF are legal. */
+    unsigned char block[16384];
     for(size_t at=prefix;at<(size_t)st.st_size;){
-        ssize_t got=pread(fd,(unsigned char *)image+at,(size_t)st.st_size-at,(off_t)at);
+        size_t n=(size_t)st.st_size-at;
+        ssize_t got=pread(fd,block,n<sizeof block?n:sizeof block,(off_t)at);
         if(got<0&&errno==EINTR)continue;
         if(got<=0){if(!got)errno=EIO;goto failed;}
+        dm_linux_copy_changed_pages((unsigned char *)image+at,block,(size_t)got);
         at+=(size_t)got;
     }
     close(fd);*size=length;*file_prefix=prefix;

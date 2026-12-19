@@ -448,7 +448,7 @@ fn register(env: JniEnv,api:&rudroid_common::host_api::HostApiV0,legacy:bool) ->
     for (class,natives) in natives(legacy) {
         if env.register_class(class,&natives)!=0{return -1;}
     }
-    if legacy&&super::soft_input::register(env,api)!=0{return -1;}
+    if super::soft_input::register(env,api,legacy)!=0{return -1;}
     0
 }
 

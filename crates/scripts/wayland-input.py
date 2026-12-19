@@ -16,6 +16,14 @@ import tarfile
 import tempfile
 import urllib.request
 
+from cache_io import (
+    atomic_write_bytes,
+    atomic_write_text,
+    deb_data_tar,
+    no_link_ancestors,
+    sha256_bytes as sha,
+)
+
 SDL_VERSION = "2.32.6"
 SDL_SHA = "6a7a40d6c2e00016791815e1a9f4042809210bdf10cc78d2c75b45c4f52f93ad"
 SDL_PREFIX = f"SDL2-{SDL_VERSION}/"
@@ -23,35 +31,6 @@ SDL_URL = f"https://www.libsdl.org/release/SDL2-{SDL_VERSION}.tar.gz"
 LOADER_SHA = "60afb6acac8e4ed51048bcdb98e5f4bcdb1b75d372791f3d7838ec021fede0d6"
 LOADER_URL = ("https://archive.debian.org/debian/pool/main/v/vulkan-loader/"
               "libvulkan1_1.3.224.0-1~bpo11+1_arm64.deb")
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def no_link_ancestors(path):
-    for item in (path.absolute(), *path.absolute().parents):
-        if item.is_symlink():
-            raise ValueError("cache path contains a symlink: " + str(item))
-
-
-def atomic_write_bytes(path, data):
-    no_link_ancestors(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
-
-
-def atomic_write_text(path, text):
-    atomic_write_bytes(path, text.encode("utf-8"))
 
 
 def verified_sdl(archive, destination, expected=SDL_SHA):
@@ -98,28 +77,19 @@ def verified_sdl(archive, destination, expected=SDL_SHA):
 
 
 def loader_files(data):
-    if sha(data) != LOADER_SHA or data[:8] != b"!<arch>\n":
+    if sha(data) != LOADER_SHA or not data.startswith(b"!<arch>\n"):
         raise ValueError("Vulkan loader package checksum mismatch")
-    offset = 8
-    while offset + 60 <= len(data):
-        header = data[offset:offset + 60]
-        size = int(header[48:58])
-        if size < 0 or offset + 60 + size > len(data) or header[58:60] != b"`\n":
-            raise ValueError("invalid Debian archive member")
-        body = data[offset + 60:offset + 60 + size]
-        offset += 60 + size + size % 2
-        if header[:16].decode().strip().rstrip("/").startswith("data.tar"):
-            result = {}
-            with tarfile.open(fileobj=io.BytesIO(body)) as tar:
-                for member in tar:
-                    if member.isfile() and member.name.endswith("/libvulkan.so.1.3.224"):
-                        result["libvulkan.so.1"] = tar.extractfile(member).read()
-                    elif member.isfile() and member.name.endswith("/libvulkan1/copyright"):
-                        result["LICENSE-Vulkan-Loader.txt"] = tar.extractfile(member).read()
-            if len(result) != 2:
-                raise ValueError("Vulkan loader package missing library or copyright")
-            return result
-    raise ValueError("Vulkan loader package missing data archive")
+    body = deb_data_tar(data)
+    result = {}
+    with tarfile.open(fileobj=io.BytesIO(body)) as tar:
+        for member in tar:
+            if member.isfile() and member.name.endswith("/libvulkan.so.1.3.224"):
+                result["libvulkan.so.1"] = tar.extractfile(member).read()
+            elif member.isfile() and member.name.endswith("/libvulkan1/copyright"):
+                result["LICENSE-Vulkan-Loader.txt"] = tar.extractfile(member).read()
+    if len(result) != 2:
+        raise ValueError("Vulkan loader package missing library or copyright")
+    return result
 
 
 def prepare(cache):

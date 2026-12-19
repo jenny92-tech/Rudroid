@@ -627,3 +627,54 @@ fn native_presentation_keeps_exact_guest_size_and_rejects_implicit_visual_change
         );
     }
 }
+
+#[test]
+fn game_paths_resolve_once_without_guessing_mounts_or_changing_saves() {
+    let root = std::env::temp_dir().join(format!("路径 test {}", std::process::id()));
+    for mount in ["storage/TF2", "mnt/SDCARD", "media/Games", "roms"] {
+        let game = root.join(mount).join("gamedata");
+        std::fs::create_dir_all(game.join("assets")).unwrap();
+        let make = || HostConfig::parse(r#"[paths]
+game_files="./gamedata/"
+android_package_code="./"
+android_obb_dirs=["./","missing-pack","/other/obb","./gamedata/"]
+android_source_dirs=["./","apks/split.apk","./gamedata/"]
+android_files="../conf/"
+android_cache=""
+guest_preload=["lib/foo.so"]
+"#).unwrap();
+        let mut cfg = make();
+        cfg.bind_game_paths(&game).unwrap();
+        let paths = cfg.paths();
+        assert_eq!(std::path::Path::new(&paths.android_obb_dirs[0]), game);
+        let nested_path = game.join("gamedata");
+        assert!(!nested_path.exists());
+        assert_eq!(std::path::Path::new(&paths.android_obb_dirs[3]), nested_path);
+        assert_eq!(std::path::Path::new(&paths.android_source_dirs[2]), nested_path);
+        assert_eq!(paths.android_source_dirs[0], paths.android_obb_dirs[0]);
+        assert_eq!(paths.android_obb_dirs[1], game.join("missing-pack").to_str().unwrap());
+        assert_eq!(paths.android_obb_dirs[2], "/other/obb");
+        assert_eq!(paths.android_source_dirs[1], game.join("apks/split.apk").to_str().unwrap());
+        assert_eq!(paths.android_files.as_deref(), game.join("../conf/").to_str());
+        assert_eq!(paths.android_cache.as_deref(),Some(""));
+        assert_eq!(paths.guest_preload, ["lib/foo.so"]);
+        let before=cfg.to_toml_string().unwrap();
+        cfg.bind_game_paths(&game).unwrap();
+        assert_eq!(before,cfg.to_toml_string().unwrap());
+        std::fs::create_dir(game.join("gamedata")).unwrap();
+        let mut nested = make();
+        nested.bind_game_paths(&game).unwrap();
+        assert_eq!(nested.paths().android_obb_dirs, paths.android_obb_dirs);
+        assert_eq!(nested.paths().android_source_dirs, paths.android_source_dirs);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn paths_support_long_utf8_without_publishing_truncated_prefixes() {
+    let mut cfg = HostConfig::parse("[paths]\ngame_files='.'\nandroid_files='../存档'").unwrap();
+    let root = format!("/{}", "目录/".repeat(100));
+    cfg.bind_game_paths(std::path::Path::new(&root)).unwrap();
+    assert_eq!(cfg.paths().android_files,Some(format!("{root}../存档")));
+    assert!(checked_path(std::path::Path::new(&"x".repeat(4096))).is_err());
+}

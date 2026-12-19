@@ -60,7 +60,7 @@ class SourceRevisionTests(unittest.TestCase):
                 (shared / name).write_text('fixture')
             hud = shared.parent / 'status_hud'
             hud.mkdir()
-            for name in ('status_hud.c', 'status_hud.h'):
+            for name in ('status_hud.c', 'status_hud.h', 'metrics.c', 'metrics.h', 'gles.c', 'gles.h'):
                 (hud / name).write_text('fixture')
             bc = shared.parent / 'vulkan_bc'
             bc.mkdir()

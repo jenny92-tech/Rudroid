@@ -32,11 +32,28 @@ pub mod symbols {
     pub const AUDIO_DEVICE_RELEASE: &str = "rudroid_sdl_audio_device_release";
     pub const AUDIO_DEVICE_STATS: &str = "rudroid_sdl_audio_device_stats";
     pub const AUDIO_DEVICE_SPEC: &str = "rudroid_sdl_audio_device_spec";
+    pub const SHADER_CACHE_RUN: &str = "rudroid_sdl_shader_cache_run";
 }
 
 /// Reported graphics backend identity in [`CRudroidSdlReport::graphics_api`].
 pub const GRAPHICS_API_GLES: u32 = 1;
 pub const GRAPHICS_API_VULKAN: u32 = 2;
+
+/// Status codes returned by `rudroid_sdl_shader_cache_run` and CLI precompile flags.
+pub const SHADER_CACHE_STATUS_OK: i32 = 0;
+pub const SHADER_CACHE_STATUS_NEEDS_PRECOMPILE: i32 = 10;
+pub const SHADER_CACHE_STATUS_UNSUPPORTED: i32 = 20;
+
+/// Summary of a standalone shader cache check or precompile pass.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CRudroidShaderCacheReport {
+    pub status: i32,
+    pub total: u32,
+    pub compiled: u32,
+    pub cached: u32,
+    pub failed: u32,
+}
 
 /// C view of the session verification report. Strings borrow the
 /// session's immutable cache and stay valid until session_destroy. The

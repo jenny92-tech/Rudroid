@@ -1,7 +1,5 @@
 # Contributing
 
-中文：[CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md).
-
 Keep changes focused on ARM64 Linux compatibility, preparation and installation. Shared host/graphics changes must preserve the other platform guards and upstream attribution.
 
 ## Validation

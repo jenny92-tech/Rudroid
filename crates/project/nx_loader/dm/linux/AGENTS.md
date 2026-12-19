@@ -30,8 +30,8 @@ The native service adapts shared guest OS/NVN interfaces to Linux, SDL and Vulka
 | `classic_bundle.py`, `device_profiles.py`, `compact_classic.py` | Bundle, profile and resource contracts |
 | `install_game.py`, `install_handheld_pack.py` | Installation, profile preservation and atomic receipts |
 | `run-bringup.sh`, `portmaster-launch.sh.in`, `log-errors.py` | Runtime launch, PortMaster integration and bounded error logging |
-| [shared memory reader](../../../../capability/linux/proc_memory/AGENTS.md) | Linux counters for the NX guard and Unity pressure sampler |
-| [shared window query](../../../../capability/linux/sdl_wayland/AGENTS.md) | MIT creator-thread native-window query shared with the Unity Vulkan backend |
+| [shared memory reader](../../../../capability/linux/proc_memory/) | Linux counters for the NX guard and Unity pressure sampler |
+| [shared window query](../../../../capability/linux/sdl_wayland/) | MIT creator-thread native-window query shared with the Unity Vulkan backend |
 | `tests/` | Synthetic Python and host C regression fixtures |
 | `soulknight_ns/` | Separate Switch 1.2.0 title services, resolution guards and source-matched Vulkan/GLES builds |
 

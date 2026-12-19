@@ -6,7 +6,7 @@ use rudroid_common::jni_abi::{
     declare_field, declare_superclass, invoke_proxy_callback, post_main_runnable,
 };
 use rudroid_common::jni_env::{JFieldId, JObject, JniEnv, Native, JNI_VERSION_1_6};
-use std::ffi::{c_void, CStr};
+use std::ffi::CStr;
 use std::sync::OnceLock;
 mod quality;
 rudroid_common::declare_descriptor!(
@@ -19,19 +19,10 @@ const BRIDGE: &CStr = c"com/ironsource/unity/androidbridge/LevelPlayBridge";
 const JOB: &CStr = c"org/rudroid/levelplay/Initialization";
 static INSTANCE: OnceLock<usize> = OnceLock::new();
 fn alloc(env: JniEnv, name: &CStr) -> JObject {
-    let class = env.find_class(name);
-    let result = env.alloc_object(class);
-    env.delete_local_ref(class);
-    result
+    rudroid_common::jni_abi::alloc_object_named(env, name)
 }
 extern "C" fn instance(env: JniEnv, _: JObject) -> JObject {
-    let value = *INSTANCE.get_or_init(|| {
-        let value = alloc(env, BRIDGE);
-        let result = env.new_global_ref(value);
-        env.delete_local_ref(value);
-        result as usize
-    });
-    env.new_local_ref(value as *mut c_void)
+    rudroid_common::jni_abi::singleton_global(env, &INSTANCE, || alloc(env, BRIDGE))
 }
 fn listener_field(env: JniEnv) -> JFieldId {
     let class = env.find_class(JOB);

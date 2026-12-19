@@ -11,14 +11,14 @@
 //! - GMS/Play Core/FMOD join the SHARED JNI session (ticket 52) and their
 //!   org/fmod + GMS + Play Core surfaces answer through it; the gcc guest
 //!   probe re-verifies the GMS/Play Core surface from INSIDE the guest.
-//! - The FMOD SetOutput detour (ticket-51 arm64) re-orders the probe's
-//!   outputs through the oracle try-order; the registered audio policy
+//! - The FMOD SetOutput detour (ticket-51 arm64) forwards the guest request
+//!   before trying SDK autodetection; the registered audio policy
 //!   (ticket 45 registry) closes the host-audio-policy side of the chain in
 //!   the same kit.
 //!
 //! gcc fixtures are compiled by the tests themselves (rudroid53/52 convention,
 //! [`Probe`]): the addon probes from each crate's `tests/fixtures/` (fmod with
-//! `-DRUDROID56_FMOD_AUDIOTRACK_FAILS`, `-DRUDROID56_FMOD_NO_SETOUTPUT` and
+//! `-DRUDROID56_FMOD_DEVICE_FAILS`, `-DRUDROID56_FMOD_NO_SETOUTPUT` and
 //! `-DRUDROID56_FMOD_ALL_FAIL`), the GMS guest and `tests/fixtures/rudroid56_minimal.c`;
 //! the probe tests run on Linux ARM64 only. Self-compiled fixtures only —
 //! no real Unity/FMOD/vendor libraries and no handheld are involved (see the
@@ -64,11 +64,11 @@ enum Probe {
     Burst,
     Helpers,
     Xlua,
-    /// The AUDIOTRACK candidate fails, forcing the oracle try-order.
+    /// Two synthetic device IDs fail, but SDK auto succeeds.
     Fmod,
     /// No `FMOD5_System_SetOutput` export (missing-symbol path).
     FmodNoSetOutput,
-    /// Every candidate fails (forced NOSOUND fallback).
+    /// Both the guest request and autodetection fail.
     FmodAllFail,
     GmsGuest,
 }
@@ -79,7 +79,7 @@ fn gcc_probe(probe: Probe) -> PathBuf {
         Probe::Burst => ("capability/android/addon/unity_burst/tests/fixtures/rudroid56_burst_probe.c", &[], "rudroid56_burst.so"),
         Probe::Helpers => ("capability/android/addon/unity_helpers/tests/fixtures/rudroid56_helpers_probe.c", &[], "rudroid56_helpers.so"),
         Probe::Xlua => ("capability/android/addon/xlua/tests/fixtures/rudroid56_xlua_probe.c", &[], "rudroid56_xlua.so"),
-        Probe::Fmod => (FMOD_PROBE, &["-DRUDROID56_FMOD_AUDIOTRACK_FAILS"], "rudroid56_fmod_audiotrack_fails.so"),
+        Probe::Fmod => (FMOD_PROBE, &["-DRUDROID56_FMOD_DEVICE_FAILS"], "rudroid56_fmod_device_fails.so"),
         Probe::FmodNoSetOutput => (FMOD_PROBE, &["-DRUDROID56_FMOD_NO_SETOUTPUT"], "rudroid56_fmod_no_setoutput.so"),
         Probe::FmodAllFail => (FMOD_PROBE, &["-DRUDROID56_FMOD_ALL_FAIL"], "rudroid56_fmod_all_fail.so"),
         Probe::GmsGuest => ("capability/android/addon/gms/tests/fixtures/rudroid56_gms_guest.c", &[], "rudroid56_gms_guest.so"),
@@ -252,7 +252,7 @@ fn log_slice(marker: usize) -> Vec<String> {
 
 /// The full chain: Unity fires, every addon library maps through the ELF
 /// provider, the probes execute and record their calls, the FMOD detour
-/// re-orders SetOutput through the oracle try-order, GMS/Play Core/FMOD
+/// retries SetOutput with SDK autodetection, GMS/Play Core/FMOD
 /// register through the shared session, and the audio policy stands
 /// registered on the same registry.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -321,22 +321,24 @@ fn addon_guest_libraries_map_and_execute_through_the_provider() {
         "the fmod probe's JNI_OnLoad ran against the shared session"
     );
 
-    // FMOD detour proof: the probe variant FAILS the AUDIOTRACK candidate,
-    // so only a LIVE hook produces the oracle try-order (15 -> 18, then
-    // NOSOUND 2 -> 0, return 0). An un-hooked direct call would return 18.
-    let result = call_set_output(fmod_base, "FMOD5_System_SetOutput", 15);
-    assert_eq!(result, 0, "the hook must settle the output (try-order)");
-    assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_try_count"), 2);
-    assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_type", 0), 15, "first candidate");
-    assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_result", 0), 18, "AUDIOTRACK fails");
-    assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_type", 1), 2, "then NOSOUND");
-    assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_result", 1), 0);
-    assert_eq!(
-        call_counter(fmod_base, "rudroid56_fmod_probe_selected_output"),
-        2,
-        "the fake FMOD system ended on NOSOUND"
-    );
-    let _ = fmod_base;
+    // A live detour passes each SDK's ordinal through first. The fixture
+    // accepts silence too, so asserting the selected output is essential.
+    for (index, requested) in [15, 11].into_iter().enumerate() {
+        let start = (index * 2) as i32;
+        assert_eq!(call_set_output(fmod_base, "FMOD5_System_SetOutput", requested), 0);
+        assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_try_count"), start + 2);
+        for (offset, kind, result) in [(0, requested, 18), (1, 0, 0)] {
+            assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_type", start + offset), kind);
+            assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_result", start + offset), result);
+        }
+        assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_selected_output"), 0);
+    }
+    // A successful device, then explicit silence, are each forwarded once.
+    for (index, requested) in [(5, 12), (6, 2)] {
+        assert_eq!(call_set_output(fmod_base, "FMOD5_System_SetOutput", requested), 0);
+        assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_try_count"), index);
+        assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_selected_output"), requested);
+    }
 
     // Addon logs: honest outcomes per crate.
     let lines = log_slice(marker);
@@ -574,11 +576,10 @@ fn guest_sees_the_gms_and_play_core_registration() {
     assert!(log_contains(&lines, "[PLAYCORE] Google Play Core JNI/proxy plugin registered"));
 }
 
-/// The forced-NOSOUND fallback: when every candidate fails, the live hook
-/// still returns FMOD OK after trying NOSOUND (oracle parity, probe record).
+/// Failure of both attempts must preserve the original SDK error.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[test]
-fn all_candidates_failing_still_settles_like_the_oracle() {
+fn failed_autodetection_returns_the_guest_error_without_selecting_silence() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     // Install the shared sink (assertions use log_slice(marker)).
     captured_log();
@@ -594,11 +595,14 @@ fn all_candidates_failing_still_settles_like_the_oracle() {
     let events = bring_up_all(&kit, &game_files);
     let fmod_base = event_base(&events, rudroid_common::ModuleKind::Fmod).unwrap();
     let result = call_set_output(fmod_base, "FMOD5_System_SetOutput", 15);
-    assert_eq!(result, 0, "the oracle fallback returns OK after forcing NOSOUND");
-    // The oracle hook does not deduplicate: 5 candidates (requested=15
-    // repeats AUDIOTRACK) + the forced NOSOUND = 6 original calls, all
-    // failing on this probe variant.
-    assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_try_count"), 6);
+    assert_eq!(result, 18);
+    assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_try_count"), 2);
+    assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_type", 0), 15);
+    assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_type", 1), 0);
+    assert_eq!(call_record(fmod_base, "rudroid56_fmod_probe_try_result", 1), 23);
+    assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_selected_output"), -1);
+    assert_eq!(call_set_output(fmod_base, "FMOD5_System_SetOutput", 0), 23);
+    assert_eq!(call_counter(fmod_base, "rudroid56_fmod_probe_try_count"), 3);
     let lines = log_slice(marker);
-    assert!(log_contains(&lines, "[FMOD] SetOutput all failed (last=18); returning OK for NOSOUND"));
+    assert!(log_contains(&lines, "SetOutput requested=15 tried=0 result=23"));
 }

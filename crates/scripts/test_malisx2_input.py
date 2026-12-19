@@ -312,12 +312,13 @@ class Malisx2InputTests(unittest.TestCase):
         # --check-output invocation runs the real Python gate. A normal output
         # reaches a strip fixture that genuinely writes its output file, so a
         # misplaced gate would overwrite the external sentinel and fail.
-        script = Path(__file__).with_name("malisx2-kit.sh").resolve()
+        script = Path(__file__).with_name("kit-postbuild.sh").resolve()
         for alias in ["none", "runtime", "ancestor", "library", "receipt", "licenses"]:
             with self.subTest(alias=alias), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve();project = root / "project";scripts = project / "scripts"
                 scripts.mkdir(parents=True)
                 shutil.copyfile(Path(module.__file__), scripts / "malisx2-input.py")
+                shutil.copyfile(Path(__file__).with_name("cache_io.py"), scripts / "cache_io.py")
                 binaries = root / "bin";binaries.mkdir()
                 shim = ("#!/bin/sh\n"
                         "[ \"$PYTHONDONTWRITEBYTECODE\" = 1 ] || exit 97\n"
@@ -347,7 +348,7 @@ class Malisx2InputTests(unittest.TestCase):
                 marker = root / "strip-reached"
                 environment = {**os.environ, "PATH": str(binaries) + os.pathsep + os.defpath,
                                "CARGO_TARGET_DIR": str(target), "MALISX2_TEST_STRIP_MARKER": str(marker)}
-                result = subprocess.run(["bash", str(script)], cwd=project, env=environment,
+                result = subprocess.run(["bash", str(script), "--driver-only"], cwd=project, env=environment,
                                         capture_output=True, text=True)
                 self.assertEqual(sentinel.read_text(), "original")
                 if alias == "none":
@@ -392,8 +393,9 @@ elif args and args[0]=='run':
     def test_driver_only_build_has_no_cargo_or_wsi_prerequisite(self):
         result,args,prep=self.entry('--malisx2','--driver-only')
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn('scripts/malisx2-kit.sh',args)
-        self.assertNotIn('scripts/vulkan-kit.sh',args)
+        self.assertIn('scripts/kit-postbuild.sh',args)
+        self.assertIn('--driver-only',args)
+        self.assertNotIn('--vulkan',args)
         self.assertNotIn('--workspace',args)
         self.assertFalse(any('/game-data/' in arg for arg in args))
         self.assertIn('--network=none',args)
@@ -403,12 +405,13 @@ elif args and args[0]=='run':
     def test_complete_kit_keeps_the_explicit_addon_build_path(self):
         result,args,prep=self.entry('--malisx2')
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn('scripts/vulkan-kit.sh',args)
+        self.assertIn('scripts/kit-postbuild.sh',args)
+        self.assertIn('--vulkan',args)
         self.assertIn('--workspace',args)
         self.assertIn('vulkan-input.py',prep)
 
     def test_driver_only_rejects_unrelated_kit_options_before_docker(self):
-        for options in (('--driver-only',),('--malisx2','--driver-only','--thin-lto')):
+        for options in (('--driver-only',),('--malisx2','--driver-only','--portable-wayland')):
             result,args,_=self.entry(*options)
             self.assertNotEqual(result.returncode,0)
             self.assertEqual(args,[])

@@ -16,6 +16,12 @@ import tarfile
 import tempfile
 import urllib.request
 
+from cache_io import (
+    atomic_write_bytes,
+    atomic_write_text,
+    digest,
+    no_link_ancestors,
+)
 from linux_abi import require_gnu_libc
 from wsi_bundle import wsi_files
 
@@ -39,35 +45,6 @@ HEADERS = {
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_EXPANDED = 128 * 1024 * 1024
 MAX_MEMBERS = 20000
-
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def no_link_ancestors(path):
-    for item in (path.absolute(), *path.absolute().parents):
-        if item.is_symlink():
-            raise ValueError("cache path contains a symlink: " + str(item))
-
-
-def atomic_write_bytes(path, data):
-    no_link_ancestors(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
-
-
-def atomic_write_text(path, text):
-    atomic_write_bytes(path, text.encode("utf-8"))
 
 
 def _tree_digests(root):

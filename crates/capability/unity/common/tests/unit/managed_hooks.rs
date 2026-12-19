@@ -38,10 +38,16 @@ struct M {
     generic: bool,
 }
 struct F {
+    name: CString,
     offset: usize,
     kind: usize,
     flags: i32,
     parent: usize,
+}
+#[repr(C)]
+struct ManagedStr {
+    class: usize,
+    chars: Vec<u16>,
 }
 struct C {
     name: CString,
@@ -84,13 +90,14 @@ impl Fixture {
             }));
         }
         fixture.add_method(1, "get_unityVersion", 0x10, 0x0e, &[], 0);
-        for (offset, kind) in [
-            (std::mem::offset_of!(Object, value), 12),
-            (std::mem::offset_of!(Object, source), 12),
-            (std::mem::offset_of!(Object, count), 8),
-            (std::mem::offset_of!(Object, canary), 8),
+        for (name, offset, kind) in [
+            ("value", std::mem::offset_of!(Object, value), 12),
+            ("source", std::mem::offset_of!(Object, source), 12),
+            ("count", std::mem::offset_of!(Object, count), 8),
+            ("canary", std::mem::offset_of!(Object, canary), 8),
         ] {
             fixture.fields.push(Box::new(F {
+                name: CString::new(name).unwrap(),
                 offset,
                 kind: fixture.ty(kind),
                 flags: 0,
@@ -151,10 +158,19 @@ impl Fixture {
                 argc: 2,
                 object_register: 0,
                 field_offset: Some(field),
+                field_name: None,
                 source_offset: None,
+                source_field_name: None,
                 multiplier: 2.0,
                 value,
-                integer: false,
+                expected: None,
+                restore_after_call: false,
+                field_kind: FieldKind::F32,
+                match_string: None,
+                fallback_string: None,
+                hfa_values: None,
+                hfa_param: None,
+                label: None,
                 mode,
             },
         )
@@ -209,6 +225,15 @@ extern "C-unwind" fn methods(c: Ptr, iter: &mut Ptr) -> Ptr {
     let index = *iter as usize;
     *iter = (index + 1) as Ptr;
     class(c).methods.get(index).copied().unwrap_or(0) as Ptr
+}
+extern "C-unwind" fn field_by_name(c: Ptr, n: *const c_char) -> Ptr {
+    let n = unsafe { CStr::from_ptr(n) };
+    class(c)
+        .fields
+        .iter()
+        .copied()
+        .find(|&f| field(f as Ptr).name.as_c_str() == n)
+        .unwrap_or(0) as Ptr
 }
 extern "C-unwind" fn fields(c: Ptr, iter: &mut Ptr) -> Ptr {
     let index = *iter as usize;
@@ -307,6 +332,7 @@ extern "C-unwind" fn attached() -> Ptr {
     1 as Ptr
 }
 static VERSION: [u16; 11] = [54, 48, 48, 48, 46, 48, 46, 54, 49, 102, 49];
+static ALLOCATED_STRINGS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 extern "C-unwind" fn invoke(m: Ptr, o: Ptr, args: *mut Ptr, e: &mut Ptr) -> Ptr {
     if method(m).name.as_c_str() != c"get_unityVersion" {
         return EXTRA_INVOKE.with(|f| f.get().expect("managed oracle"))(m, o, args, e);
@@ -314,11 +340,27 @@ extern "C-unwind" fn invoke(m: Ptr, o: Ptr, args: *mut Ptr, e: &mut Ptr) -> Ptr 
     *e = std::ptr::null_mut();
     VERSION.as_ptr() as Ptr
 }
-extern "C-unwind" fn string_len(_: Ptr) -> i32 {
-    11
+extern "C-unwind" fn string_len(p: Ptr) -> i32 {
+    if p == VERSION.as_ptr() as Ptr {
+        return 11;
+    }
+    unsafe { (*(p as *const ManagedStr)).chars.len() as i32 }
 }
 extern "C-unwind" fn string_chars(p: Ptr) -> *const u16 {
-    p.cast()
+    if p == VERSION.as_ptr() as Ptr {
+        return p.cast();
+    }
+    unsafe { (*(p as *const ManagedStr)).chars.as_ptr() }
+}
+extern "C-unwind" fn string_new(text: *const c_char) -> Ptr {
+    let s = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    let boxed = Box::new(ManagedStr {
+        class: fixture().classes[0],
+        chars: s.encode_utf16().collect(),
+    });
+    let raw = Box::into_raw(boxed) as usize;
+    ALLOCATED_STRINGS.lock().unwrap().push(raw);
+    raw as Ptr
 }
 extern "C-unwind" fn unbox(p: Ptr) -> Ptr {
     unsafe { p.cast::<u8>().add(8).cast() }
@@ -332,6 +374,7 @@ extern "C" fn resolve(_: Ptr, n: HostStr<'_>) -> usize {
         b"il2cpp_class_from_name" => from_name as usize,
         b"il2cpp_class_get_methods" => methods as usize,
         b"il2cpp_class_get_method_from_name" => by_name as usize,
+        b"il2cpp_class_get_field_from_name" => field_by_name as usize,
         b"il2cpp_class_get_fields" => fields as usize,
         b"il2cpp_class_get_parent" => parent as usize,
         b"il2cpp_method_get_name" => method_name as usize,
@@ -359,6 +402,7 @@ extern "C" fn resolve(_: Ptr, n: HostStr<'_>) -> usize {
         b"il2cpp_runtime_invoke" => invoke as usize,
         b"il2cpp_string_length" => string_len as usize,
         b"il2cpp_string_chars" => string_chars as usize,
+        b"il2cpp_string_new" => string_new as usize,
         _ => 0,
     }
 }
@@ -388,7 +432,7 @@ fn packet(object: &mut Object, method: Method) -> Frame {
         x: [0; 10],
         q: [0; 128],
         result_x: [0; 2],
-        result_q: [0; 32],
+        result_q: [0; 64],
     };
     p.x[0] = object as *mut Object as u64;
     p.x[1] = 9;
@@ -399,7 +443,7 @@ fn packet(object: &mut Object, method: Method) -> Frame {
 
 #[test]
 fn gateway_layout_and_scalar_rejections() {
-    assert_eq!(std::mem::size_of::<Frame>(), 256);
+    assert_eq!(std::mem::size_of::<Frame>(), 288);
     assert_eq!(std::mem::offset_of!(Frame, q), 80);
     assert_eq!(std::mem::offset_of!(Frame, result_x), 208);
     assert_eq!(std::mem::offset_of!(Frame, result_q), 224);
@@ -460,6 +504,7 @@ fn real_bridge_preserves_mixed_arguments_and_executes_all_five_modes() {
                 assert_eq!(result, 0.0);
                 assert_eq!(o.value, 4.0);
             }
+            PatchMode::TempOverride | PatchMode::StringFallback | PatchMode::SetHfa => unreachable!(),
         }
         assert_eq!(
             CALLS.load(Ordering::SeqCst) - before,
@@ -496,10 +541,19 @@ fn freeze_reads_live_source_after_original_and_preserves_exact_i32_fields() {
             } else {
                 std::mem::offset_of!(Object, value)
             }),
+            field_name: None,
             source_offset: source,
+            source_field_name: None,
             multiplier: 1.0,
             value,
-            integer,
+            expected: None,
+            restore_after_call: false,
+            field_kind: if integer { FieldKind::I32 } else { FieldKind::F32 },
+            match_string: None,
+            fallback_string: None,
+            hfa_values: None,
+            hfa_param: None,
+            label: None,
             mode: PatchMode::Freeze,
         };
         let plan = ManagedHookPlan::patch(f.api(), &spec).unwrap();
@@ -713,4 +767,281 @@ fn startup_absolute_gateway_works_when_the_whole_branch_window_is_reserved() {
     assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
     // Installed code and its metadata are process-pinned; only one page is committed physically.
     std::mem::forget(f);
+}
+
+static OBSERVED_COUNT: AtomicI32 = AtomicI32::new(-1);
+unsafe extern "C-unwind" fn observe_count(object: *mut Object, _n: i32, f: f64, _m: Ptr) -> f64 {
+    OBSERVED_COUNT.store(unsafe { (*object).count }, Ordering::SeqCst);
+    f
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn temp_override_by_field_name_respects_expected_and_restores_on_return_and_unwind() {
+    let _lock = SERIAL.lock().unwrap();
+    let mut f = Fixture::new();
+    f.add_method(0, "Render", 0, 13, &[8, 13], observe_count as usize);
+    ACTIVE.store(true, Ordering::Release);
+    let spec = PatchSpec {
+        assembly: c"Assembly-CSharp",
+        namespace: c"",
+        class: c"Example",
+        method: c"Render",
+        argc: 2,
+        object_register: 0,
+        field_offset: None,
+        field_name: Some(c"count"),
+        source_offset: None,
+        source_field_name: None,
+        multiplier: 1.0,
+        value: 1.0,
+        expected: Some(2.0),
+        restore_after_call: true,
+        field_kind: FieldKind::Auto,
+        match_string: None,
+        fallback_string: None,
+        hfa_values: None,
+        hfa_param: None,
+        label: Some("bloom_blur"),
+        mode: PatchMode::TempOverride,
+    };
+    let plan = ManagedHookPlan::patch(f.api(), &spec).unwrap();
+    // 1. Expected matches (2 -> 1 during call -> restored to 2 after call).
+    let mut o = Object { class: f.classes[0], value: 0.0, source: 0.0, count: 2, canary: 55 };
+    let mut frame = packet(&mut o, plan.method);
+    OBSERVED_COUNT.store(-1, Ordering::SeqCst);
+    plan.run(plan.entry, &host(), &mut frame);
+    assert_eq!(OBSERVED_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(o.count, 2);
+    assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
+
+    // 2. Expected does not match (3 stays 3).
+    o.count = 3;
+    let mut frame = packet(&mut o, plan.method);
+    plan.run(plan.entry, &host(), &mut frame);
+    assert_eq!(OBSERVED_COUNT.load(Ordering::SeqCst), 3);
+    assert_eq!(o.count, 3);
+    assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
+
+    // 3. Unwind still restores the original value and frees GC roots.
+    o.count = 2;
+    let mut frame = packet(&mut o, plan.method);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        plan.run(throwing as usize, &host(), &mut frame)
+    }))
+    .is_err());
+    assert_eq!(o.count, 2);
+    assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
+}
+
+static FALLBACK_OBJECT: usize = 0xdead_beef;
+unsafe extern "C-unwind" fn find_shader_stub(name: Ptr, _m: Ptr) -> Ptr {
+    if name.is_null() {
+        return std::ptr::null_mut();
+    }
+    let s = unsafe { &*(name as *const ManagedStr) };
+    let decoded = String::from_utf16_lossy(&s.chars);
+    if decoded == "Sprites/Default" || decoded == "Existing/Shader" {
+        // Return a live object pointer pointing to a valid ManagedStr-like object with class.
+        FALLBACK_OBJECT as Ptr
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn string_fallback_retries_only_on_null_matching_input() {
+    let _lock = SERIAL.lock().unwrap();
+    let mut f = Fixture::new();
+    f.add_method(0, "Find", 0x10, 0x12, &[0x0e], find_shader_stub as usize);
+    ACTIVE.store(true, Ordering::Release);
+    let spec = PatchSpec {
+        assembly: c"Assembly-CSharp",
+        namespace: c"",
+        class: c"Example",
+        method: c"Find",
+        argc: 1,
+        object_register: 0,
+        field_offset: None,
+        field_name: None,
+        source_offset: None,
+        source_field_name: None,
+        multiplier: 1.0,
+        value: 0.0,
+        expected: None,
+        restore_after_call: false,
+        field_kind: FieldKind::Auto,
+        match_string: Some("Hidden/Internal-Colored"),
+        fallback_string: Some(c"Sprites/Default"),
+        hfa_values: None,
+        hfa_param: None,
+        label: Some("shader_fallback"),
+        mode: PatchMode::StringFallback,
+    };
+    let plan = ManagedHookPlan::patch(f.api(), &spec).unwrap();
+    let allocs_before = ALLOCATED_STRINGS.lock().unwrap().len();
+
+    // 1. Existing shader succeeds on first call -> zero fallback allocations.
+    let mut existing = ManagedStr {
+        class: f.classes[0],
+        chars: "Existing/Shader".encode_utf16().collect(),
+    };
+    let mut frame = Frame { x: [0; 10], q: [0; 128], result_x: [0; 2], result_q: [0; 64] };
+    frame.x[0] = &mut existing as *mut ManagedStr as u64;
+    frame.x[1] = plan.method.as_ptr() as u64;
+    plan.run(plan.entry, &host(), &mut frame);
+    assert_eq!(frame.result_x[0], FALLBACK_OBJECT as u64);
+    assert_eq!(ALLOCATED_STRINGS.lock().unwrap().len(), allocs_before);
+    assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
+
+    // 2. Missing target shader triggers fallback and resolves.
+    let mut missing = ManagedStr {
+        class: f.classes[0],
+        chars: "Hidden/Internal-Colored".encode_utf16().collect(),
+    };
+    let mut frame = Frame { x: [0; 10], q: [0; 128], result_x: [0; 2], result_q: [0; 64] };
+    frame.x[0] = &mut missing as *mut ManagedStr as u64;
+    frame.x[1] = plan.method.as_ptr() as u64;
+    plan.run(plan.entry, &host(), &mut frame);
+    assert_eq!(frame.result_x[0], FALLBACK_OBJECT as u64);
+    assert_eq!(ALLOCATED_STRINGS.lock().unwrap().len(), allocs_before + 1);
+    assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
+
+    // 3. Unrelated missing shader stays null without fallback allocation.
+    let mut other = ManagedStr {
+        class: f.classes[0],
+        chars: "Other/Missing".encode_utf16().collect(),
+    };
+    let mut frame = Frame { x: [0; 10], q: [0; 128], result_x: [0; 2], result_q: [0; 64] };
+    frame.x[0] = &mut other as *mut ManagedStr as u64;
+    frame.x[1] = plan.method.as_ptr() as u64;
+    plan.run(plan.entry, &host(), &mut frame);
+    assert_eq!(frame.result_x[0], 0);
+    assert_eq!(ALLOCATED_STRINGS.lock().unwrap().len(), allocs_before + 1);
+    assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
+}
+
+static CB_LOG: AtomicUsize = AtomicUsize::new(0);
+fn test_callback(user: usize, _api: Il2cpp, phase: CallbackPhase, args: &[u64; 8], _result: u64) {
+    if phase == CallbackPhase::Before && args[1] == 9 {
+        CB_LOG.fetch_add(user, Ordering::SeqCst);
+    } else if phase == CallbackPhase::After {
+        CB_LOG.fetch_add(user * 10, Ordering::SeqCst);
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn callback_hook_invokes_before_and_after_with_balanced_roots() {
+    let _lock = SERIAL.lock().unwrap();
+    let f = setup();
+    ACTIVE.store(true, Ordering::Release);
+    CB_LOG.store(0, Ordering::SeqCst);
+    let plan = ManagedHookPlan::callback(
+        f.api(),
+        c"Assembly-CSharp",
+        c"",
+        c"Example",
+        c"Run",
+        2,
+        test_callback,
+        7,
+        true,
+        true,
+    )
+    .unwrap();
+    let mut o = Object { class: f.classes[0], value: 1.0, source: 2.0, count: 0, canary: 11 };
+    let mut frame = packet(&mut o, plan.method);
+    plan.run(plan.entry, &host(), &mut frame);
+    assert_eq!(CB_LOG.load(Ordering::SeqCst), 77);
+    assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RectHfa(f32, f32, f32, f32);
+
+unsafe extern "C-unwind" fn echo_rect(_this: *mut Object, rect: RectHfa, _m: Ptr) -> RectHfa {
+    RectHfa(rect.0 + 1.0, rect.1 + 2.0, rect.2 + 3.0, rect.3 + 4.0)
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn hfa_rect_parameter_and_return_pass_through_and_set_hfa_overrides_lanes() {
+    let _lock = SERIAL.lock().unwrap();
+    let mut f = Fixture::new();
+    // Add a 4-float HFA value-type class `Rect` (x, y, w, h).
+    f.owners.push(Box::new(C {
+        name: CString::new("Rect").unwrap(),
+        methods: Vec::new(),
+        fields: Vec::new(),
+        parent: 0,
+    }));
+    let rect_cls = &**f.owners.last().unwrap() as *const C as usize;
+    f.classes.push(rect_cls);
+    let f32_ty = f.ty(12);
+    for (idx, fname) in ["x", "y", "w", "h"].iter().enumerate() {
+        f.fields.push(Box::new(F {
+            name: CString::new(*fname).unwrap(),
+            offset: idx * 4,
+            kind: f32_ty,
+            flags: 0,
+            parent: rect_cls,
+        }));
+        let raw_f = &**f.fields.last().unwrap() as *const F as usize;
+        f.owners.last_mut().unwrap().fields.push(raw_f);
+    }
+    f.types.push(Box::new(Ty { kind: 0x11, byref: false, class: rect_cls }));
+    let rect_ty = &**f.types.last().unwrap() as *const Ty as usize;
+    f.methods.push(Box::new(M {
+        entry: echo_rect as usize,
+        name: CString::new("SetRect").unwrap(),
+        flags: 0,
+        params: vec![rect_ty],
+        returns: rect_ty,
+        generic: false,
+    }));
+    let m_raw = &**f.methods.last().unwrap() as *const M as usize;
+    f.owners[0].methods.push(m_raw);
+
+    ACTIVE.store(true, Ordering::Release);
+    let spec = PatchSpec {
+        assembly: c"Assembly-CSharp",
+        namespace: c"",
+        class: c"Example",
+        method: c"SetRect",
+        argc: 1,
+        object_register: 0,
+        field_offset: None,
+        field_name: None,
+        source_offset: None,
+        source_field_name: None,
+        multiplier: 1.0,
+        value: 0.0,
+        expected: None,
+        restore_after_call: false,
+        field_kind: FieldKind::Auto,
+        match_string: None,
+        fallback_string: None,
+        hfa_values: Some(([0.0, 0.0, 1.0, 1.0], 4)),
+        hfa_param: None,
+        label: Some("force_full_rect"),
+        mode: PatchMode::SetHfa,
+    };
+    let plan = ManagedHookPlan::patch(f.api(), &spec).unwrap();
+    let mut o = Object { class: f.classes[0], value: 0.0, source: 0.0, count: 0, canary: 1 };
+    let mut frame = Frame { x: [0; 10], q: [0; 128], result_x: [0; 2], result_q: [0; 64] };
+    frame.x[0] = &mut o as *mut Object as u64;
+    frame.x[1] = plan.method.as_ptr() as u64;
+    // Original caller passes (0.25, 0.25, 0.5, 0.5) in q0..q3; SetHfa overrides to (0, 0, 1, 1).
+    for (i, v) in [0.25f32, 0.25, 0.5, 0.5].iter().enumerate() {
+        frame.q[i * 16..i * 16 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    plan.run(plan.entry, &host(), &mut frame);
+    let ret: [f32; 4] = std::array::from_fn(|i| {
+        f32::from_le_bytes(frame.result_q[i * 16..i * 16 + 4].try_into().unwrap())
+    });
+    assert_eq!(ret, [1.0, 2.0, 4.0, 5.0]);
+    assert_eq!(ROOTS.load(Ordering::SeqCst), 0);
 }

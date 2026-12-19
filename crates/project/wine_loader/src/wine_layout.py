@@ -31,8 +31,21 @@ def ports_bridge(entry):
     return ('''#!/bin/sh
 # INPUT:  同卡 roms/windows 下的规范游戏入口
 # OUTPUT: 跳转到 Windows 游戏库，不携带运行库或游戏资源
-# POS:    为没有 Windows 分类的固件提供 Ports 首页桥接
+# POS:    为没有 Windows 分类的固件提供 Ports 首页桥接（roms/ports → roms/windows）
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec sh "$SCRIPT_DIR/../windows"/''' + shlex.quote(entry) + ''' "$@"
+''').encode()
+
+
+def anbernic_ports_bridge(entry):
+    """ANBERNIC Ports root is card/ports, sibling to card/roms (not roms/ports)."""
+    import shlex
+    return ('''#!/bin/sh
+# INPUT:  同卡 roms/windows 下的规范游戏入口
+# OUTPUT: 跳转到 Windows 游戏库，不携带运行库或游戏资源
+# POS:    ANBERNIC 系统 Ports 分类（ports/ → roms/windows）
+set -eu
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec sh "$SCRIPT_DIR/../roms/windows"/''' + shlex.quote(entry) + ''' "$@"
 ''').encode()

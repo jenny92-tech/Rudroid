@@ -3,78 +3,55 @@
 Rudroid runs ARM64 Android Unity native libraries on ARM64 Linux through a thin
 Rust loader and optional capabilities for ELF, Bionic, JNI, graphics, audio and input.
 For a desktop Mono game, use the [offline tools](tools/README.md#桌面-unity-移植准备)
-to check and prepare its files. On the handheld, run `unityloader <config.toml>`
-with the [ARM64 Mono runtime](crates/docs/UNITY-MONO.md) enabled.
+to check and prepare its files, then launch `rudroid <config.toml>` with `unity_mono` enabled ([support & Mono config](crates/docs/SUPPORT.md#原生-arm64-unity-mono)).
 
-[掌机探针 · 模拟按键、截图录屏、性能诊断](crates/project/handheld_probe/README.md) (Handheld Probe).
+The [Android NDK media prototype](crates/capability/android/media/README.md) provides optional local H.264/AAC playback.
 
-The [Je-Wine project](crates/project/wine_loader/README.md) supplies Launcher Pack’s Windows compatibility runtime.
+Sibling projects in this repository:
+- [Unity Tools](crates/project/unity_tools/README.md): standalone Rust CLI (`rudroid-unity-tools`, no user runtime interpreter required) for atomic CRC-verified APK/XAPK extraction, IL2CPP metadata analysis and static plugin checks (built independently from runtime kits).
+- [Handheld Probe](crates/project/handheld_probe/README.md): input automation, screen capture/recording and read-only device diagnostics.
+- [Je-Wine](crates/project/wine_loader/README.md): Box64/Wine compatibility runtime and component builders.
+- [nx_loader](crates/project/nx_loader/README.zh-CN.md): independent ARM64 Linux NS runtime (Make build, [own license](crates/project/nx_loader/LICENSE)).
 
-The independent [nx_loader project](crates/project/nx_loader/README.md) hosts the ARM64 Linux NS runtime and offline preparation for D2R and Soul Knight NS. It uses Make and its [own license](crates/project/nx_loader/LICENSE).
-
-The Unity implementation lives in [crates/](crates/AGENTS.md). Bogodroid is the separate
-[knowledge base](https://github.com/jenny92-tech/Bogodroid); historical C++ behavior
-references remain in its Git history rather than a sibling source tree.
-
-Rudroid's first-party code is available for **noncommercial use**. Distributing
-source or binaries, or providing network access to a modified version, requires
-public corresponding source and the same license for derivatives. See
-[LICENSE](LICENSE) and [NOTICE](NOTICE).
+Bogodroid is the separate [knowledge base](https://github.com/jenny92-tech/Bogodroid); historical C++ behavior references remain in its Git history rather than a sibling source tree.
 
 ## Current status
 
 Five titles have bounded gameplay, input, audio, save and exit checks on
-MiniLoong / RK3566 / Mali-G52 / about 4 GiB, and TrimUI / Allwinner A523 /
-Mali-G57 / about 1 GiB: Hollow Knight, HSH pixel edition, Terraria, Silksong
-and Vampire Survivors. Silksong's language selection persists across processes.
+MiniLoong (RK3566 / Mali-G52 / ~4 GiB) and TrimUI (Allwinner A523 / Mali-G57 / ~1 GiB):
+Hollow Knight, HSH pixel edition, Terraria, Silksong and Vampire Survivors.
+All five launchers default to OpenGL ES and 75% rendering; Vulkan is manually selectable for Silksong and Vampire Survivors after native preflight (`--probe-vulkan`). ARM32 and R36S remain unverified. Full details live in [SUPPORT.md](crates/docs/SUPPORT.md).
 
-All five launchers default to OpenGL ES and 75% rendering. Vulkan can still be
-selected manually for Silksong and Vampire Survivors after native preflight;
-TrimUI/A523 Silksong uses full-size compositor output to avoid scaled-scanout
-stripes; older full-effects failures remain outside this bounded fix. Existing valid
-user choices are respected. TrimUI uses an optional private Wayland client bundle
-and its installed PortMaster Weston runtime, keeping the system GPU driver.
-Unsupported backends and controls cannot be selected in the launcher.
+## Documentation & Entry Points
 
-The 1 GiB device still shows substantial swapping and loading stalls in Silksong
-and Vampire Survivors. These checks establish short playable paths; backend and
-thread-placement gains depend on the measured device and scene. See
-[performance decisions](crates/docs/PERFORMANCE-AUDIT.md) and [acceptance](crates/docs/ACCEPTANCE.md)
-for exact kits, firmware and remaining limits. ARM32 and R36S remain unverified.
+| Topic | Document |
+|---|---|
+| Build, test and single-step Release deploy | [BUILD-DOCKER.md](BUILD-DOCKER.md) |
+| Development boundaries, core terms and known pitfalls | [DEVELOPMENT.md](DEVELOPMENT.md) |
+| Workspace layout, capabilities and scripts | [crates/AGENTS.md](crates/AGENTS.md) |
+| Supported devices/titles, capability list & ARM64 Mono | [crates/docs/SUPPORT.md](crates/docs/SUPPORT.md) |
+| Linux ABI, Bionic coverage, EngineProfile contract & ABI evidence | [crates/docs/COMPATIBILITY.md](crates/docs/COMPATIBILITY.md) |
+| Runtime configuration, graphics/thread policy & performance decisions | [crates/docs/RUNTIME-AND-PERF.md](crates/docs/RUNTIME-AND-PERF.md) |
+| 4-milestone handheld porting guide | [crates/docs/PORTING.md](crates/docs/PORTING.md) |
+| Offline Unity asset prep (`unity_assets.py`), desktop Mono prep (`unity_port.py`) & SDK CLI (`rudroid_sdk.py`) | [tools/README.md](tools/README.md) |
+| Rapid adaptation SDK (L1 native rules, optional Lua 5.4 prototyping, zero-Docker Release kits) | [sdk/README.md](sdk/README.md) |
+| External upstream references & adoption boundaries | [docs/REFERENCES.md](docs/REFERENCES.md) |
 
-## Documentation
-
-Start with the [documentation index](docs/README.md).
-
-- [Build, test and deploy](BUILD-DOCKER.md): fixed Docker environment and production-kit checks.
-- [Development rules](DEVELOPMENT.md): module boundaries, memory safety and lifecycle review.
-- [Port a handheld or game](crates/docs/HANDHELD-PORTING-WORKFLOW.md): inspect, reuse, back up and validate each stage.
-- [Runtime configuration](crates/docs/RUNTIME-POLICY.md): memory modes, presentation, threads and optional reclamation.
-- [Capabilities and limits](crates/docs/MIGRATION-MAP.md): implemented consumers and remaining differences.
-- [Performance decisions](crates/docs/PERFORMANCE-AUDIT.md): measured tradeoffs and conservative defaults.
-- [Offline resource preparation](tools/README.md): one-command resource preparation for ASTC-capable 1/2/4 GiB targets.
+## Quick Commands
 
 Run from this repository root using the existing fixed Docker environment:
 
 ```sh
-bash crates/scripts/docker-rust.sh check --release -- --all-targets
 bash crates/scripts/docker-rust.sh test --release --sdl
 bash crates/scripts/docker-rust.sh build --release --sdl
+python3 crates/scripts/deploy-select.py \
+  --build crates/target/docker-linux-arm64/target/release \
+  --dest crates/target/docker-linux-arm64/target/deploy-silksong \
+  --from-profile crates/deploy/silksong.txt --include-loader --max-glibc 2.28
 ```
 
-## Acknowledgements
+## Acknowledgements & License
 
-Thanks to binarycounter and the [Bogodroid](https://github.com/binarycounter/Bogodroid)
-contributors for laying the foundation for Rudroid.
+Thanks to binarycounter and the [Bogodroid](https://github.com/binarycounter/Bogodroid) contributors.
 
-## License
-
-The first-party Rust runtime, native glue, tests and offline tools use the
-[Rudroid Noncommercial Source-Share License 1.0](LICENSE). Commercial use is
-prohibited, including paid products/services and internal business use.
-This is source-available software, not OSI-approved open-source software.
-
-Third-party components retain their original licenses and notices; this license
-does not restrict their independent use. Previously granted GPL permissions for
-older copies are not revoked. See [NOTICE](NOTICE), [authors](crates/AUTHORS),
-[dependency notices](THIRD-PARTY-NOTICES) and [CONTRIBUTING](CONTRIBUTING).
+First-party code uses the [Rudroid Noncommercial Source-Share License 1.0](LICENSE) (noncommercial use only; distribution or network access requires public corresponding source under the same license). Third-party components retain their original licenses; see [NOTICE](NOTICE), [crates/AUTHORS](crates/AUTHORS), [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) and [CONTRIBUTING](CONTRIBUTING).

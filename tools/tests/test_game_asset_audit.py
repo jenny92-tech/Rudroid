@@ -7,10 +7,98 @@ import unittest
 
 from UnityPy.enums import TextureFormat
 
-from tools.audit_game_assets import compare, container_key, stream_location, texture_record
+from tools.unity_astc.audit_game_assets import DependencyAudit, ObjectId, compare, container_key, stream_location, texture_record
 
 
 class ResourceAuditTest(unittest.TestCase):
+    def test_scene_audio_deduplicates_and_isolates_data_trees(self):
+        audit = DependencyAudit(resident_scenes=1)
+        def add(path, pid, kind, tree=None):
+            asset = SimpleNamespace(name=path.split("/")[-1], externals=[SimpleNamespace(path="resources.assets")])
+            audit.add(path, SimpleNamespace(assets_file=asset, path_id=pid,
+                      type=SimpleNamespace(name=kind), read_typetree=lambda: tree or {}))
+            return ObjectId(path + "::" + asset.name, pid)
+
+        ptr = {"m_FileID": 1, "m_PathID": 1}
+        add("a/level0", 9, "PreloadData", {"m_Assets": [ptr, ptr]})
+        for path, pid, load, fmt, length in [
+                ("a/resources.assets", 1, 0, 1, 2), ("a/sharedassets1.assets", 2, 0, 1, 1),
+                ("a/sharedassets1.assets", 3, 0, 2, 3), ("a/sharedassets1.assets", 4, 2, 1, 4),
+                ("b/sharedassets1.assets", 1, 1, 1, 3), ("a/resources.assets", 8, 0, 1, 9)]:
+            key = add(path, pid, "AudioClip")
+            audit.audio[key] = dict(load_type=load, compression=fmt, seconds=length,
+                                    pcm16_bytes_estimate=length * 100)
+        result = audit.report()["scene_audio"]
+        self.assertEqual(result["unassigned_clips"], 1)
+        self.assertEqual([(r["directory"], r["scene"], r["pcm16_bytes_estimate"], r["candidate_pcm16_bytes"])
+                          for r in result["scenes"]], [("a", 0, 200, 200), ("a", 1, 600, 200), ("b", 1, 0, 0)])
+        add("b/resources.assets", 1, "AudioClip")
+        self.assertEqual(audit.report()["scene_audio"]["scenes"][0]["clips"], 0)
+
+    def test_sprite_reference_roles_are_not_interchangeable(self):
+        audit = DependencyAudit()
+        asset = SimpleNamespace(name="page", externals=[])
+        ptr = {"m_FileID": 0, "m_PathID": 1}
+        for pid, (kind, tree) in enumerate([
+                ("Texture2D", {}), ("SpriteAtlas", {"m_RenderDataMap": [(1, {"texture": ptr})]}),
+                ("Sprite", {"m_RD": {"texture": ptr, "alphaTexture": ptr}}),
+                ("Material", {"m_Texture": ptr})], 1):
+            audit.add("page", SimpleNamespace(assets_file=asset, path_id=pid,
+                      type=SimpleNamespace(name=kind), read_typetree=lambda: tree))
+        self.assertEqual(audit.report()["sprite_texture_refs"], [
+            dict(target="page::page:1", atlas_entries=1, sprite_render_data=1,
+                 external_refs=0, other_nonpreload_refs=2,
+                 other_users=[{"source": "page::page:3", "type": "Sprite"},
+                              {"source": "page::page:4", "type": "Material"}])])
+
+    def test_preloads_are_distinct_from_other_edges_and_ambiguous_external_files(self):
+        audit = DependencyAudit()
+        def add(scope, name, kind, tree):
+            asset = SimpleNamespace(name=name, externals=[SimpleNamespace(path="archive:/CAB")])
+            audit.add(scope, SimpleNamespace(assets_file=asset, path_id=1,
+                      type=SimpleNamespace(name=kind), read_typetree=lambda: tree))
+        ptr = {"m_FileID": 1, "m_PathID": 1}
+        add("a", "cab", "Texture2D", {})
+        add("level0", "level0", "PreloadData", {"m_Assets": [ptr]})
+        add("b", "bundle", "AssetBundle", {"m_PreloadTable": [ptr], "map": [("k", ptr)]})
+        report = audit.report()
+        self.assertEqual(report["edges"], {"preload": 2, "other": 1})
+        self.assertEqual(report["preload_targets"][0]["other_incoming"], 1)
+        add("c", "cab", "Texture2D", {})
+        self.assertEqual(audit.report()["edges"], {"unresolved": 3})
+
+    def test_script_header_recovers_component_but_marks_dependencies_partial(self):
+        audit = DependencyAudit()
+        asset = SimpleNamespace(name="level2", externals=[])
+        script = SimpleNamespace(m_AssemblyName="Game.dll", m_Namespace="AI", m_ClassName="State")
+        audit.add("pack", SimpleNamespace(assets_file=asset, path_id=1,
+                  type=SimpleNamespace(name="MonoScript"), read=lambda: script))
+
+        def stripped():
+            raise ValueError("stripped")
+
+        head = SimpleNamespace(m_Script=SimpleNamespace(m_FileID=0, m_PathID=1),
+                               m_GameObject=SimpleNamespace(m_FileID=0, m_PathID=0))
+        audit.add("pack", SimpleNamespace(assets_file=asset, path_id=2,
+                  type=SimpleNamespace(name="MonoBehaviour"), read_typetree=stripped,
+                  parse_monobehaviour_head=lambda: head))
+        audit.add("pack", SimpleNamespace(assets_file=asset, path_id=3,
+                  type=SimpleNamespace(name="MonoBehaviour"),
+                  read_typetree=lambda: {"custom": {"m_FileID": 0, "m_PathID": 1}}))
+        report = audit.report()
+        self.assertEqual(report["header_only"], 1)
+        self.assertEqual(report["script_references_by_file"]["pack::level2"], {"Game.dll:AI.State": 1})
+        self.assertEqual(report["edges"], {"other": 2})
+
+    def test_readable_or_unknown_texture_is_not_a_conversion_candidate(self):
+        texture = SimpleNamespace(m_Name="landscape", m_Width=512, m_Height=512,
+                                  m_MipCount=1, m_ImageCount=1, m_TextureFormat=TextureFormat.RGBA32,
+                                  m_StreamData=None, image_data=bytes(512 * 512 * 4))
+        obj = SimpleNamespace(assets_file=SimpleNamespace(name="CAB"), path_id=1)
+        for flag in (None, True, False):
+            texture.m_IsReadable = flag
+            self.assertEqual(texture_record(texture, obj, set())["raw_astc8_candidate"], flag is False)
+
     def container(self, key="base/a.bundle", mips=7, version="6000.0.61f1", **updates):
         texture = dict(assets_file="CAB-id", path_id=7, name="image", width=64, height=64, mips=mips)
         texture.update(updates)

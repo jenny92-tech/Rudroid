@@ -120,11 +120,11 @@ impl InputPolicy {
         if !api.config_bool(c"input.synthesize_trigger_keys", true) {
             p.axes[8..].fill(None);
         }
-        for (index, name) in ["up", "down", "left", "right"].iter().enumerate() {
+        for (index, name) in rudroid_host_config::DPAD_DIRECTION_NAMES.iter().enumerate() {
             let key = CString::new(format!("input.dpad_remap.{name}")).unwrap();
             if let Some(value) = api.config_string(&key, 128) {
-                p.dpad[index] =
-                    direction(&value).ok_or_else(|| format!("invalid {key:?}: {value}"))?;
+                p.dpad[index] = rudroid_host_config::parse_dpad_direction(&value)
+                    .ok_or_else(|| format!("invalid {key:?}: {value}"))?;
             }
         }
         for (key, index) in [
@@ -138,7 +138,7 @@ impl InputPolicy {
                 .config_string(
                     &CString::new(format!(
                         "input.remap.{}",
-                        ["dpup", "dpdown", "dpleft", "dpright"][p.dpad[direction]]
+                        rudroid_host_config::DPAD_REMAP_KEYS[p.dpad[direction]]
                     ))
                     .unwrap(),
                     128,
@@ -192,15 +192,6 @@ impl InputPolicy {
             }
         }
         Ok(p)
-    }
-}
-fn direction(value: &str) -> Option<usize> {
-    match value.to_ascii_lowercase().as_str() {
-        "up" | "dpup" | "dpad_up" => Some(0),
-        "down" | "dpdown" | "dpad_down" => Some(1),
-        "left" | "dpleft" | "dpad_left" => Some(2),
-        "right" | "dpright" | "dpad_right" => Some(3),
-        _ => None,
     }
 }
 pub(super) fn normalized(value: i16, trigger: bool) -> f32 {

@@ -38,7 +38,7 @@ use rudroid_unity_loader::{
     bring_up, guest, host_api, load_deploy_dir, runtime, GuestPlan, Selection,
 };
 
-const BIN: &str = env!("CARGO_BIN_EXE_rudroid-unity-loader");
+const BIN: &str = env!("CARGO_BIN_EXE_rudroid");
 
 /// Serializes the in-process tests: the runtime registry, the shared JNI
 /// session, the log sink and the profile session slot are process-global.
@@ -618,13 +618,12 @@ fn cli_command(kit: &CliKit) -> Command {
     let mut command = Command::new(BIN);
     // Lifecycle evidence is emitted only for an explicitly diagnostic run.
     command.env("RUDROID_DIAGNOSTICS", "1")
-        .arg(&kit.dir).arg("--config").arg(&kit.config)
-        .env_remove("RUDROID_SKIP_GUEST");
+        .arg(&kit.dir).arg("--config").arg(&kit.config);
     command
 }
 
 fn run_cli(kit: &CliKit) -> (i32, String, String) {
-    let output = cli_command(kit).output().expect("spawn rudroid-unity-loader");
+    let output = cli_command(kit).output().expect("spawn rudroid");
     (
         output.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&output.stdout).into_owned(),

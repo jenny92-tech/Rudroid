@@ -41,19 +41,7 @@ C11_PATCH = {
 }
 
 
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def no_link_ancestors(path):
-    for item in (path.absolute(), *path.absolute().parents):
-        if item.is_symlink():
-            raise ValueError("cache path contains a symlink: " + str(item))
-
+from cache_io import digest, no_link_ancestors
 
 def check_output(runtime):
     """Check before mkdir/strip, and again before publishing metadata."""

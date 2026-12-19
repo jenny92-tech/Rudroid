@@ -10,7 +10,6 @@ use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::thread::ThreadId;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
@@ -157,13 +156,13 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
-use rudroid_unity_common::gamepatch_support::ReentryGuard;
+use rudroid_unity_common::gamepatch_support::{OwnerThread, ReentryGuard};
 
 pub(super) struct Runtime {
     host: HostApiV0,
     delay: u32,
     binding: Mutex<Option<Il2cpp>>,
-    owner: Mutex<Option<ThreadId>>,
+    owner: OwnerThread,
     stopped: AtomicBool,
 }
 
@@ -173,7 +172,7 @@ impl Runtime {
             host,
             delay,
             binding: Mutex::new(None),
-            owner: Mutex::new(None),
+            owner: OwnerThread::new(),
             stopped: AtomicBool::new(false),
         }
     }
@@ -185,15 +184,7 @@ impl Runtime {
     }
 
     fn player_thread(&self) -> bool {
-        let current = std::thread::current().id();
-        let mut owner = super::lock(&self.owner);
-        match *owner {
-            Some(id) => id == current,
-            None => {
-                *owner = Some(current);
-                true
-            }
-        }
+        self.owner.claim_or_match()
     }
 
     fn log(&self, message: &str) {

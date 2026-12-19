@@ -28,18 +28,18 @@ use rudroid_common::host_api::{HostApiV0, HOST_API_VERSION};
 use rudroid_host_config::HostConfig;
 
 mod configured;
+mod tck;
 mod layout_config;
 
 rudroid_common::declare_descriptor!("il2cpp_patch", Kind::Runtime);
 
-/// Patch cap, matching the reference plugin's `MAX_PATCHES` (eight fixed
-/// hook slots); further configured entries never load.
-pub const MAX_PATCHES: usize = 8;
+/// Patch cap: up to 30 configured native rules (leaving 2 gateway slots for HUD/Touch).
+pub const MAX_PATCHES: usize = 30;
 
 /// Config key of the legacy table (reference plugin reads the same name).
 const PATCH_KEY: &str = "il2cpp_patch";
 
-/// Reference patch mode (`parse_mode` in `il2cpp_patch.cpp`).
+/// Supported declarative L1 native rule modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchMode {
     Scale,
@@ -47,6 +47,9 @@ pub enum PatchMode {
     ForceReturn,
     Trace,
     Bypass,
+    TempOverride,
+    StringFallback,
+    SetHfa,
 }
 
 impl PatchMode {
@@ -58,6 +61,9 @@ impl PatchMode {
             "force_return" => PatchMode::ForceReturn,
             "trace" => PatchMode::Trace,
             "bypass" => PatchMode::Bypass,
+            "temp_override" => PatchMode::TempOverride,
+            "string_fallback" => PatchMode::StringFallback,
+            "set_hfa" => PatchMode::SetHfa,
             _ => PatchMode::Scale,
         }
     }
@@ -74,17 +80,46 @@ struct PatchFields {
     argument_count: i64,
     object_argument: i64,
     field: i64,
+    field_name: String,
     multiplier: f64,
     mode: String,
     source_field: i64,
+    source_field_name: String,
     value: f64,
-    integer_field: bool,
+    expected: Option<f64>,
+    restore_after_call: bool,
+    field_type: String,
+    match_string: String,
+    fallback_string: String,
+    hfa_values: Option<([f32; 4], usize)>,
     enabled: bool,
 }
 
 impl PatchFields {
     fn read(config: &impl rudroid_common::config_reader::ConfigReader, index: usize) -> PatchFields {
         let key = |field: &str| format!("{PATCH_KEY}.{index}.{field}");
+        let setval = config.number(&key("setval"), f64::NAN);
+        let value = if setval.is_finite() {
+            setval
+        } else {
+            let alias = config.number(&key("value"), f64::NAN);
+            if alias.is_finite() { alias } else { 0.0 }
+        };
+        let expected_raw = config.number(&key("expected"), f64::NAN);
+        let expected = expected_raw.is_finite().then_some(expected_raw);
+        let field_name = config.text(&key("field_name"), "");
+        let default_type = if field_name.is_empty() { "f32" } else { "auto" };
+        let mut hfa_arr = [0.0f32; 4];
+        let mut hfa_len = 0usize;
+        for lane in 0..4 {
+            let v = config.number(&format!("{PATCH_KEY}.{index}.hfa.{lane}"), f64::NAN);
+            if !v.is_finite() {
+                break;
+            }
+            hfa_arr[lane] = v as f32;
+            hfa_len += 1;
+        }
+        let hfa_values = (hfa_len > 0).then_some((hfa_arr, hfa_len));
         PatchFields {
             assembly: config.text(&key("assembly"), "Assembly-CSharp"),
             namespace: config.text(&key("namespace"), ""),
@@ -93,19 +128,25 @@ impl PatchFields {
             argument_count: config.integer(&key("argc"), 0),
             object_argument: config.integer(&key("arg"), 0),
             field: config.integer(&key("field"), -1),
+            field_name,
             multiplier: config.number(&key("mult"), 1.0),
             mode: config.text(&key("mode"), "scale"),
             source_field: config.integer(&key("src_field"), -1),
-            value: config.number(&key("setval"), 0.0),
-            integer_field: config.text(&key("type"), "f32") == "i32",
+            source_field_name: config.text(&key("src_field_name"), ""),
+            value,
+            expected,
+            restore_after_call: config.boolean(&key("restore_after_call"), false),
+            field_type: config.text(&key("type"), default_type),
+            match_string: config.text(&key("match_string"), ""),
+            fallback_string: config.text(&key("fallback_string"), ""),
+            hfa_values,
             enabled: config.boolean(&key("enabled"), true),
         }
     }
 }
 
-/// One validated `[[il2cpp_patch]]` request: the reference `Patch` config
-/// face. Resolution (assembly image → class → method) needs the guest IL2CPP
-/// runtime and happens later in the bring-up flow.
+/// One validated `[[il2cpp_patch]]` request. Resolution (assembly image -> class ->
+/// method/field) happens on `Il2cppReady` against live guest metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatchRequest {
     /// Stable id: the config index it was read from (`il2cpp_patch.<n>`).
@@ -115,38 +156,53 @@ pub struct PatchRequest {
     pub class: String,
     pub method: String,
     pub argument_count: i64,
-    /// Which argument register carries the object (`arg`, −1 = this).
+    /// Which argument carries the target object/string (`arg`, -1 = this/x0).
     pub object_argument: i64,
     pub field: i64,
+    pub field_name: Option<String>,
     pub multiplier: f64,
     pub mode: PatchMode,
     pub source_field: i64,
+    pub source_field_name: Option<String>,
     pub value: f64,
-    /// `type = "i32"` writes integer fields instead of floats.
+    pub expected: Option<f64>,
+    pub restore_after_call: bool,
+    /// `type = "i32"` / `"bool"` / `"f32"` / `"auto"`.
+    pub field_type: String,
+    /// Backwards-compatible flag (`field_type == "i32"`).
     pub integer_field: bool,
+    pub match_string: Option<String>,
+    pub fallback_string: Option<String>,
+    pub hfa_values: Option<([f32; 4], usize)>,
 }
 
 impl PatchRequest {
-    /// Validity filter, exactly the reference `load_patches` continue chain:
-    /// disabled entries, empty class/method, out-of-range `argc`/`arg`,
-    /// scale/freeze without a field offset and no-op scale multipliers all
-    /// drop silently (the reference `continue`s, it does not fail).
+    /// Validity filter: drops disabled, malformed, or incomplete entries cleanly.
     fn from_fields(id: String, fields: PatchFields) -> Option<PatchRequest> {
         let mode = PatchMode::parse(&fields.mode);
-        let field_required =
-            matches!(mode, PatchMode::Scale | PatchMode::Freeze);
+        let has_field = fields.field >= 0 || !fields.field_name.is_empty();
+        let field_required = matches!(
+            mode,
+            PatchMode::Scale | PatchMode::Freeze | PatchMode::TempOverride
+        );
+        let string_fallback_invalid = mode == PatchMode::StringFallback
+            && (fields.match_string.is_empty() || fields.fallback_string.is_empty());
+        let hfa_invalid = mode == PatchMode::SetHfa && fields.hfa_values.is_none();
         if !fields.enabled
             || fields.class.is_empty()
             || fields.method.is_empty()
             || fields.argument_count < 0
             || fields.argument_count > 6
-            || (field_required && fields.field < 0)
+            || (field_required && !has_field)
+            || string_fallback_invalid
+            || hfa_invalid
             || fields.object_argument < -1
             || fields.object_argument > 6
             || (mode == PatchMode::Scale && fields.multiplier == 1.0)
         {
             return None;
         }
+        let integer_field = fields.field_type == "i32";
         Some(PatchRequest {
             id,
             assembly: fields.assembly,
@@ -156,11 +212,21 @@ impl PatchRequest {
             argument_count: fields.argument_count,
             object_argument: fields.object_argument,
             field: fields.field,
+            field_name: (!fields.field_name.is_empty()).then_some(fields.field_name),
             multiplier: fields.multiplier,
             mode,
             source_field: fields.source_field,
+            source_field_name: (!fields.source_field_name.is_empty())
+                .then_some(fields.source_field_name),
             value: fields.value,
-            integer_field: fields.integer_field,
+            expected: fields.expected,
+            restore_after_call: fields.restore_after_call,
+            field_type: fields.field_type,
+            integer_field,
+            match_string: (!fields.match_string.is_empty()).then_some(fields.match_string),
+            fallback_string: (!fields.fallback_string.is_empty())
+                .then_some(fields.fallback_string),
+            hfa_values: fields.hfa_values,
         })
     }
 }

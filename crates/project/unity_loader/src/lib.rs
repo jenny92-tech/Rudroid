@@ -4,9 +4,9 @@
 #![forbid(unsafe_code)]
 
 pub use rudroid_host_core::{
-    bring_up, graphics_feature_tokens, load_deploy_dir, probe_vulkan, terminate_completed_guest,
-    DescriptorInfo, LoadedCapability, LoaderError, GuestPlan, Selection, SelectionError,
-    Diagnostic, TEST_BUILD_MARKERS,
+    bring_up, graphics_feature_tokens, load_deploy_dir, probe_vulkan, run_shader_cache,
+    terminate_completed_guest, DescriptorInfo, LoadedCapability, LoaderError, GuestPlan,
+    Selection, SelectionError, Diagnostic, TEST_BUILD_MARKERS,
 };
 
 pub mod guest {

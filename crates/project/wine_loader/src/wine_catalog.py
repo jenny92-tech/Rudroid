@@ -77,14 +77,17 @@ def detect_device(root=ROOT, system_root=Path("/"), machine=None):
             if "=" in line and not line.startswith("#"):
                 key, value = line.split("=", 1)
                 os_release[key] = value.strip().strip('"').strip("'")
+    # Stock Linux uses ID/VERSION_ID; ANBERNIC handheld images publish OS_NAME/OS_VERSION.
+    os_id = os_release.get("ID") or os_release.get("OS_NAME")
+    os_version = os_release.get("VERSION_ID") or os_release.get("OS_VERSION")
     compatible_file = Path(system_root) / "proc/device-tree/compatible"
     compatible = compatible_file.read_bytes().decode(errors="replace").split("\0") if compatible_file.is_file() else []
     matches = []
     for path in sorted((Path(root) / "devices").glob("*.json")):
         device = load_definition(path, Path(root) / "devices")
         rule = device["detect"]
-        if (machine == rule["machine"] and os_release.get("ID") == rule["os_id"]
-                and os_release.get("VERSION_ID") == rule["os_version"] and rule["compatible"] in compatible
+        if (machine == rule["machine"] and os_id == rule["os_id"]
+                and os_version == rule["os_version"] and rule["compatible"] in compatible
                 and all((Path(system_root) / name.lstrip("/")).exists() for name in rule.get("required_files", []))):
             matches.append(device)
     if len(matches) != 1:

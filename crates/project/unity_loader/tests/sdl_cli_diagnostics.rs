@@ -19,7 +19,7 @@ use std::process::Command;
 
 use rudroid_test_support::cargo::build_loader_fixture;
 
-const BIN: &str = env!("CARGO_BIN_EXE_rudroid-unity-loader");
+const BIN: &str = env!("CARGO_BIN_EXE_rudroid");
 
 fn build_sdl_kit() -> (PathBuf, PathBuf) {
     let probe = build_loader_fixture("probe_capability", "rudroid_probe_capability");
@@ -58,7 +58,7 @@ fn run_loader(
     for (name, value) in extra_env {
         command.env(name, value);
     }
-    let output = command.output().expect("spawn rudroid-unity-loader");
+    let output = command.output().expect("spawn rudroid");
     (
         output.status.success(),
         String::from_utf8_lossy(&output.stderr).into_owned(),

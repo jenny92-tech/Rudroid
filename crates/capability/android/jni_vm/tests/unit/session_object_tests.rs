@@ -216,6 +216,11 @@ fn declared_fields_validate_access_and_collect_mixed_object_array_cycles() {
     let id = s.define_field(class,"next","Ljava/lang/Object;",false).unwrap();
     let field = make_handle(TAG_FIELD,id);
     assert_eq!(s.resolve_field(child,"next","Ljava/lang/Object;",false),field);
+    // A valid field ID cannot turn an unowned guest token into an object.
+    for receiver in [std::ptr::null_mut(), 0x17eusize as *mut c_void] {
+        assert!(s.get_field(receiver,field,fields::FieldValue::Object(None),false).is_none());
+        assert_eq!(s.take_pending().unwrap().class, "java/lang/NullPointerException");
+    }
     let integer = s.define_field(class,"number","I",true).unwrap();
     let integer = make_handle(TAG_FIELD,integer);
     s.set_field(child,integer,fields::FieldValue::Int(42),true);
@@ -757,6 +762,12 @@ fn void_float_native_preserves_bits_and_rejects_invalid_calls() {
             shims::call_static_void_method_a(env,class,method,args.as_ptr().cast_mut().cast());assert_eq!(BITS.load(Ordering::SeqCst),bits);
             #[cfg(all(target_arch="aarch64",target_os="linux",target_env="gnu"))] {
                 let call:unsafe extern "C" fn(*mut c_void,*mut c_void,*mut c_void,...)=std::mem::transmute((*(env as *const *const usize)).add(abi::env_slot::CallVoidMethod).read());
+                // CallVoidMethod forwards its promoted argument through the V adapter.
+                // A null receiver must not reach the native or poison the next call.
+                let before = CALLS.load(Ordering::SeqCst);
+                call(env, std::ptr::null_mut(), method, f64::from(value));
+                assert_eq!(CALLS.load(Ordering::SeqCst), before);
+                assert_eq!(s.take_pending().unwrap().class, "java/lang/NullPointerException");
                 call(env,object,method,f64::from(value));assert_eq!(BITS.load(Ordering::SeqCst),bits);
             }
         }

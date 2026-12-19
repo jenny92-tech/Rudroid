@@ -18,6 +18,8 @@ def shared_inputs(crates):
     if header != expected:
         raise ValueError('Stale nx_meminfo.S: regenerate with docker-rust.sh proc-memory-asm')
     return [linux/'sdl_wayland/window.c', linux/'sdl_wayland/window.h',
+            linux/'soft_keyboard/soft_keyboard.h', linux/'status_hud/gles.c', linux/'status_hud/gles.h',
+            linux/'status_hud/metrics.c', linux/'status_hud/metrics.h',
             linux/'status_hud/status_hud.c', linux/'status_hud/status_hud.h',
             linux/'vulkan_bc/bc_sampling.h', asm, *sources]
 

@@ -169,6 +169,140 @@ static void unorm_upload_pixels(uint8_t *memory) {
     REQUIRE(G.profile_temp_bytes[TEMP_TEXTURE_UPLOAD]==direct+(direct_texture_staging?sizeof expected:0));
     mtl_tex_release(&image);
 }
+#ifdef DM_LINUX_SOULKNIGHT
+uint64_t dm_front_present_count(void){return 0;}
+
+/* A freshly uploaded, contiguous level already has its final Vulkan bytes.
+ * Check guest layout against the independent scalar offset calculation and
+ * read GPU data back. Later partial/strided writes must retain their neighbours. */
+static void whole_write_blocks(unsigned format,uint64_t serial) {
+    const size_t size=16384;
+    uint8_t *storage=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    REQUIRE(storage!=MAP_FAILED);
+    nvn_dirty_add_range(storage,size);mtl_pool_add_flags(storage,size,0);
+    tex_t image=source(storage,format,128,serial);
+    uint8_t linear[16384],actual[16384];
+    int astc=native_astc(format);
+    unsigned pitch=astc?512:128,rows=astc?32:128;
+    REQUIRE(image.L.size==size);
+    for(unsigned i=0;i<size;i++)linear[i]=(uint8_t)((i*23)^(i>>5));
+    if(astc)for(unsigned i=0;i<size;i+=16){
+        memset(linear+i,255,8);linear[i]=0xfc;linear[i+1]=0xfd;
+    }
+    NVNcopyRegion full={.width=128,.height=128,.depth=1};
+    uint64_t uploads=G.uploads,other=G.profile_temp_bytes[TEMP_OTHER];
+    dm_vk_write_texels(&image,NULL,&full,linear,0,0);
+    REQUIRE(G.uploads==uploads+1&&G.profile_temp_bytes[TEMP_OTHER]==other+(direct_texture_staging?0:size));
+    unsigned th,td;nvn_tex_level_tiles(&image.d,0,&th,&td);
+    for(unsigned y=0;y<rows;y++)for(unsigned x=0;x<pitch;x++){
+        uint64_t at=nvn_bl_offset(x,y,0,pitch,rows,th,td);
+        REQUIRE(at<size&&storage[at]==linear[y*pitch+x]);
+    }
+    read_image(&image,actual,sizeof actual);REQUIRE(!memcmp(actual,linear,size));
+    /* A second full write must not reuse the initial upload or its old snapshot. */
+    linear[8]^=0xff;
+    dm_vk_write_texels(&image,NULL,&full,linear,0,0);
+    read_image(&image,actual,sizeof actual);REQUIRE(!memcmp(actual,linear,size));
+    if(!astc){
+        NVNcopyRegion part={.xoffset=9,.yoffset=27,.width=7,.height=2,.depth=1};
+        const uint8_t patch[20]={9,8,7,6,5,4,3,42,42,42,12,13,14,15,16,17,18,42,42,42};
+        dm_vk_write_texels(&image,NULL,&part,patch,10,0);
+        memcpy(linear+27*pitch+9,patch,7);memcpy(linear+28*pitch+9,patch+10,7);
+        read_image(&image,actual,sizeof actual);REQUIRE(!memcmp(actual,linear,size));
+    }
+    mtl_tex_release(&image);mtl_pool_del(storage);nvn_dirty_remove_range(storage);REQUIRE(!munmap(storage,size));
+}
+
+static void edge_readback(tex_t *image) {
+    uint8_t expected[16384],actual[16384];
+    REQUIRE(image->L.size==sizeof expected);
+    REQUIRE(!nvn_deswizzle(&image->d,0,0,image->mem,expected,512));
+    read_image(image,actual,sizeof actual);
+    REQUIRE(!memcmp(expected,actual,sizeof actual));
+}
+
+/* Different NVN objects retain distinct images. A write replaces only one
+ * baseline, even for data with a deliberate matching Adler-32 checksum. */
+static void shared_astc_baselines(void) {
+    const size_t size=16384;
+    uint8_t *pool=mmap(NULL,2*size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    REQUIRE(pool!=MAP_FAILED);
+    nvn_dirty_add_range(pool,2*size);mtl_pool_add_flags(pool,2*size,0);
+    tex_t a=source(pool,NVN_FORMAT_RGBA_ASTC_4x4,128,28);
+    tex_t b=source(pool+size,NVN_FORMAT_RGBA_ASTC_4x4,128,29);
+    const uint8_t block[16]={0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff,128,128,128,0,0,0,0xff,0xff};
+    for(size_t i=0;i<2*size;i+=16)memcpy(pool+i,block,16);
+    uint64_t start=memory_stats.cpu_baseline_bytes;
+    uint8_t actual[16384];
+    VTexture *first=read_image(&a,actual,size),*second=read_image(&b,actual,size);
+    uint8_t *shared=first->cpu_snapshot;
+    REQUIRE(first->image!=second->image&&shared&&shared==second->cpu_snapshot);
+    REQUIRE(first->cpu_snapshot_mapped&&second->cpu_snapshot_mapped);
+    REQUIRE(memory_stats.cpu_baseline_bytes==start+second->cpu_snapshot_size);
+    pool[8]++;pool[9]-=2;pool[10]++;
+    REQUIRE(adler32(1,a.mem,size)==adler32(1,b.mem,size));
+    edge_readback(&a);edge_readback(&b);
+    REQUIRE(first->cpu_snapshot!=shared&&second->cpu_snapshot==shared);
+    REQUIRE(memory_stats.cpu_baseline_bytes==start+first->cpu_snapshot_size+second->cpu_snapshot_size);
+    dm_guest_write_prepare(pool,size);memcpy(pool,pool+size,size);
+    edge_readback(&a);REQUIRE(first->cpu_snapshot==shared);
+    mtl_tex_release(&b);
+    edge_readback(&a);REQUIRE(first->cpu_snapshot==shared);
+    REQUIRE(memory_stats.cpu_baseline_bytes==start+first->cpu_snapshot_size);
+    mtl_tex_release(&a);REQUIRE(memory_stats.cpu_baseline_bytes==start);
+    mtl_pool_del(pool);nvn_dirty_remove_range(pool);REQUIRE(!munmap(pool,2*size));
+}
+
+/* Put a 128x128 ASTC texture across two shared pages. Its own bytes must
+ * remain exact even when the guest writes into a neighbour on either side. */
+static void astc_edge_uploads(void) {
+    const size_t pool_size=32768;
+    uint8_t *pool=mmap(NULL,pool_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    REQUIRE(pool!=MAP_FAILED);
+    nvn_dirty_add_range(pool,pool_size);mtl_pool_add_flags(pool,pool_size,0);
+    uint8_t *p=pool+1536;
+    tex_t image=source(p,NVN_FORMAT_RGBA_ASTC_4x4,128,25);
+    size_t len=image.L.size;
+    const uint8_t red[16]={0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0,0,0,0,0xff,0xff};
+    for(size_t i=0;i<len;i+=16)memcpy(p+i,red,16);
+    REQUIRE(!nvn_dirty_edge_registration(p,len,4096,nvn_dirty_now()));
+    edge_readback(&image);
+    uint64_t uploads=G.uploads,hits=G.soul_edges.hits;
+    uint64_t id=nvn_dirty_edge_registration(p,len,4096,nvn_dirty_now());
+    REQUIRE(id&&!nvn_dirty_edge_registration(pool,len,4096,nvn_dirty_now()));
+    REQUIRE(!nvn_dirty_edge_registration(p,len-1,4096,nvn_dirty_now()));
+    REQUIRE(!nvn_dirty_edge_registration(p,pool_size,4096,nvn_dirty_now()));
+    REQUIRE(!nvn_dirty_edge_registration(p,len,8192,nvn_dirty_now()));
+    /* Cold equality records a pair. Subsequent writes near either or both
+     * ends can be proved without reopening the entire compressed baseline. */
+    p[-1]^=1;edge_readback(&image);REQUIRE(G.uploads==uploads&&G.soul_edges.hits==hits);
+    p[len]^=1;edge_readback(&image);REQUIRE(G.uploads==uploads&&G.soul_edges.hits==++hits);
+    p[-1]^=1;p[len]^=1;edge_readback(&image);REQUIRE(G.uploads==uploads&&G.soul_edges.hits==++hits);
+    /* A real head, tail or middle change must replace the GPU blocks.
+     * Warm up between changes, proving the old entry cannot be reused. */
+    size_t offsets[]={8,len-8,8192+8};
+    for(unsigned k=0;k<3;k++){
+        p[offsets[k]]^=0xff;
+        if(k==2)p[-1]^=1;
+        edge_readback(&image);REQUIRE(G.uploads==++uploads&&G.soul_edges.hits==hits);
+        p[-1]^=1;edge_readback(&image);REQUIRE(G.uploads==uploads&&G.soul_edges.hits==hits);
+        p[len]^=1;edge_readback(&image);REQUIRE(G.uploads==uploads&&G.soul_edges.hits==++hits);
+    }
+    /* A dirty middle page is insufficient evidence even with equal bytes.
+     * Removing/re-registering the same address must drop the proof too. */
+    dm_guest_write_prepare(p+8192,1);
+    edge_readback(&image);REQUIRE(G.uploads==uploads&&G.soul_edges.hits==hits);
+    p[-1]^=1;edge_readback(&image);REQUIRE(G.uploads==uploads&&G.soul_edges.hits==hits);
+    nvn_dirty_remove_range(pool);
+    REQUIRE(!nvn_dirty_edge_registration(p,len,4096,nvn_dirty_now()));
+    nvn_dirty_add_range(pool,pool_size);nvn_dirty_protect(p,len);
+    uint64_t next=nvn_dirty_edge_registration(p,len,4096,nvn_dirty_now());
+    REQUIRE(next&&next!=id);
+    p[len]^=1;edge_readback(&image);REQUIRE(G.uploads==uploads&&G.soul_edges.hits==hits);
+    mtl_tex_release(&image);mtl_pool_del(pool);nvn_dirty_remove_range(pool);REQUIRE(!munmap(pool,pool_size));
+    fprintf(stderr,"ASTC_EDGES_GPU_OK equal=1 changes=3 reregister=1\n");
+}
+#endif
 int main(int argc,char **argv){
     REQUIRE(argc==2);unsetenv("DM_LINUX_SHARED_POOLS");unsetenv("DM_LINUX_POOL_WINDOWS");unsetenv("DM_LINUX_SHARED_ASYNC");
     REQUIRE(getenv("DM_LINUX_SNAPSHOT_CACHE"));setenv("DM_PROFILE_DETAIL","1",1);setenv("DM_DISABLE_ASYNC_COMMIT","1",1);
@@ -211,6 +345,13 @@ int main(int argc,char **argv){
     uploads=G.uploads;version=at->version;baseline=at->cpu_snapshot;skips=G.profile_compressed_same_uploads;
     write_blocks(&astc,block,16);read_image(&astc,raw,sizeof raw);REQUIRE(!memcmp(raw,block,16)&&G.uploads==uploads&&at->version==version&&at->cpu_snapshot==baseline&&G.profile_compressed_same_uploads==skips+1);
     block[8]=0;block[9]=0;block[10]=0xff;block[11]=0xff;write_blocks(&astc,block,16);read_image(&astc,raw,sizeof raw);REQUIRE(!memcmp(raw,block,16)&&G.uploads==uploads+1);
+#ifdef DM_LINUX_SOULKNIGHT
+    astc_edge_uploads();
+    whole_write_blocks(NVN_FORMAT_R8,26);
+    whole_write_blocks(NVN_FORMAT_RGBA_ASTC_4x4,27);
+    shared_astc_baselines();
+    fprintf(stderr,"SOUL_TEXTURE_GPU_OK whole_r8=1 whole_astc=1 shared_baselines=1 checksum_collision=1\n");
+#endif
     baseline_budget_pixels(memory+98304);
     if(G.native_bc)native_bc_upload_and_fallback(memory);
     native_unorm_clear_pixels(memory);

@@ -7,6 +7,7 @@ use std::{
     cell::Cell,
     ffi::{c_char, c_void, CStr},
     sync::Mutex,
+    time::Instant,
 };
 const MAX_SOURCE: usize = 1024 * 1024;
 static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -55,17 +56,21 @@ macro_rules! native {
 }
 pub(super) fn symbol(name: &[u8]) -> usize {
     let policy = super::super::shader_policy::policy();
-    if !policy.enabled() {
+    let cache = super::super::shader_cache::active();
+    if !policy.enabled() && !cache {
         return 0;
     }
+    let track_lifecycle = policy.skip || cache;
     match name {
         b"glShaderSource" => shader_source as usize,
-        b"glCompileShader" if policy.skip => compile_shader as usize,
-        b"glDeleteShader" if policy.skip => delete_shader as usize,
-        b"glShaderBinary" if policy.skip => shader_binary as usize,
-        b"glLinkProgram" if policy.skip => link_program as usize,
+        b"glCompileShader" if track_lifecycle => compile_shader as usize,
+        b"glDeleteShader" if track_lifecycle => delete_shader as usize,
+        b"glShaderBinary" if track_lifecycle => shader_binary as usize,
+        b"glBindAttribLocation" if cache => bind_attrib_location as usize,
+        b"glTransformFeedbackVaryings" if cache => transform_feedback_varyings as usize,
+        b"glLinkProgram" if track_lifecycle => link_program as usize,
         b"glUseProgram" if policy.skip => use_program as usize,
-        b"glDeleteProgram" if policy.skip => delete_program as usize,
+        b"glDeleteProgram" if track_lifecycle => delete_program as usize,
         b"glDrawArrays" if policy.skip => draw_arrays as usize,
         b"glDrawElements" if policy.skip => draw_elements as usize,
         b"glDrawArraysInstanced" if policy.skip => draw_arrays_instanced as usize,
@@ -194,12 +199,138 @@ unsafe extern "C" fn shader_source(
             let text = rewritten.source.as_ptr().cast::<c_char>();
             call(shader, 1, &text, &len);
             let context = (g.driver.current_context)() as usize;
-            with_state(|s| s.source(context, shader, rewritten.skip));
+            let stage = super::super::shader_cache::active().then_some((kind as u32, rewritten.source));
+            with_state(|s| s.source_with_stage(context, shader, rewritten.skip, stage));
         } else {
             call(shader, count, strings, lengths);
             let context = (g.driver.current_context)() as usize;
-            with_state(|s| s.source(context, shader, false));
+            let stage = super::super::shader_cache::active().then(|| (kind as u32, source.to_owned()));
+            with_state(|s| s.source_with_stage(context, shader, false, stage));
         }
+    }
+}
+/// # Safety
+/// Exact native bind-attrib ABI; `name` is a caller-owned NUL-terminated string.
+unsafe extern "C" fn bind_attrib_location(program: u32, index: u32, name: *const c_char) {
+    let Some(g) = active() else {
+        return;
+    };
+    let call = native!(
+        g,
+        c"glBindAttribLocation",
+        unsafe extern "C" fn(u32, u32, *const c_char)
+    );
+    // SAFETY: Forward the guest arguments under this entry point's native GLES contract.
+    unsafe { call(program, index, name) };
+    if !name.is_null() {
+        // SAFETY: caller passed a valid NUL-terminated attribute name and active context.
+        unsafe {
+            if let Ok(text) = CStr::from_ptr(name).to_str() {
+                let context = (g.driver.current_context)() as usize;
+                with_state(|s| s.bind_attrib_location(context, program, index, text.to_owned()));
+            }
+        }
+    }
+}
+/// # Safety
+/// Exact native transform-feedback varyings ABI on the caller's current context.
+unsafe extern "C" fn transform_feedback_varyings(
+    program: u32,
+    count: i32,
+    varyings: *const *const c_char,
+    buffer_mode: u32,
+) {
+    let Some(g) = active() else {
+        return;
+    };
+    let call = native!(
+        g,
+        c"glTransformFeedbackVaryings",
+        unsafe extern "C" fn(u32, i32, *const *const c_char, u32)
+    );
+    // SAFETY: Forward the guest arguments under this entry point's native GLES contract.
+    unsafe { call(program, count, varyings, buffer_mode) };
+    // SAFETY: current-context query is valid on the pinned driver.
+    unsafe {
+        let context = (g.driver.current_context)() as usize;
+        with_state(|s| s.mark_program_uncacheable(context, program));
+    }
+}
+/// # Safety
+/// Current context is valid and `program` is a linked native GLES program object.
+unsafe fn try_load_cached_binary(
+    g: &Graphics,
+    program: u32,
+    blob: &super::super::shader_cache::CachedBinary,
+) -> Option<u64> {
+    let mut addr = g.native_address(c"glProgramBinary");
+    if addr == 0 {
+        addr = g.native_address(c"glProgramBinaryOES");
+    }
+    let query_addr = g.native_address(c"glGetProgramiv");
+    if addr == 0 || query_addr == 0 {
+        return None;
+    }
+    let start = Instant::now();
+    // SAFETY: exact GLES glProgramBinary/glGetProgramiv ABI; blob bytes live for the call.
+    unsafe {
+        let load: unsafe extern "C" fn(u32, u32, *const c_void, i32) = std::mem::transmute(addr);
+        let query: unsafe extern "C" fn(u32, u32, *mut i32) = std::mem::transmute(query_addr);
+        load(program, blob.format, blob.bytes.as_ptr().cast(), blob.bytes.len() as i32);
+        let mut linked = 0;
+        query(program, 0x8b82, &mut linked);
+        if linked != 0 {
+            return Some(start.elapsed().as_nanos() as u64);
+        }
+        // Drain any GL error raised by a rejected cached binary before falling back to glLinkProgram.
+        let err_addr = g.native_address(c"glGetError");
+        if err_addr != 0 {
+            let get_err: unsafe extern "C" fn() -> u32 = std::mem::transmute(err_addr);
+            for _ in 0..8 {
+                if get_err() == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    None
+}
+/// # Safety
+/// Current context is valid and `program` just linked successfully.
+unsafe fn fetch_program_binary(g: &Graphics, program: u32) -> Option<(u32, Vec<u8>)> {
+    let query_addr = g.native_address(c"glGetProgramiv");
+    let mut get_addr = g.native_address(c"glGetProgramBinary");
+    if get_addr == 0 {
+        get_addr = g.native_address(c"glGetProgramBinaryOES");
+    }
+    if query_addr == 0 || get_addr == 0 {
+        return None;
+    }
+    // SAFETY: exact GLES glGetProgramiv / glGetProgramBinary ABI with bounded output buffer.
+    unsafe {
+        let query: unsafe extern "C" fn(u32, u32, *mut i32) = std::mem::transmute(query_addr);
+        let get_bin: unsafe extern "C" fn(u32, i32, *mut i32, *mut u32, *mut c_void) =
+            std::mem::transmute(get_addr);
+        let mut byte_len = 0i32;
+        query(program, 0x8741, &mut byte_len);
+        if byte_len <= 0 || (byte_len as usize) > super::super::shader_cache::MAX_BINARY_BYTES {
+            return None;
+        }
+        let mut buf = vec![0u8; byte_len as usize];
+        let mut written = 0i32;
+        let mut format = 0u32;
+        get_bin(
+            program,
+            byte_len,
+            &mut written,
+            &mut format,
+            buf.as_mut_ptr().cast(),
+        );
+        if written <= 0 || written > byte_len {
+            return None;
+        }
+        buf.truncate(written as usize);
+        Some((format, buf))
     }
 }
 /// # Safety
@@ -209,19 +340,65 @@ unsafe extern "C" fn link_program(program: u32) {
         return;
     };
     let call = native!(g, c"glLinkProgram", unsafe extern "C" fn(u32));
+    let q = native!(g, c"glGetProgramiv", unsafe extern "C" fn(u32, u32, *mut i32));
+    let attached = native!(
+        g,
+        c"glGetAttachedShaders",
+        unsafe extern "C" fn(u32, i32, *mut i32, *mut u32)
+    );
+    let cache_active = super::super::shader_cache::active();
+    let mut pre_shaders = [0u32; 32];
+    let mut pre_written = 0i32;
+    let mut pre_program: Option<(
+        super::super::shader_cache::ProgramSource,
+        super::super::shader_cache::ProgramKey,
+    )> = None;
+    if cache_active {
+        // SAFETY: current context and bounded attached-shader query before link.
+        unsafe {
+            attached(program, 32, &mut pre_written, pre_shaders.as_mut_ptr());
+            let count = pre_written.clamp(0, 32) as usize;
+            let context = (g.driver.current_context)() as usize;
+            if let Some(src) =
+                with_state(|s| s.program_source(context, program, &pre_shaders[..count]))
+            {
+                let key = src.key();
+                if let Some(blob) = super::super::shader_cache::lookup(&key) {
+                    let changing = begin_change();
+                    if let Some(hit_ns) = try_load_cached_binary(&g, program, &blob) {
+                        super::super::shader_cache::record_hit(hit_ns);
+                        with_state(|s| s.linked(context, program, &pre_shaders[..count]));
+                        drop(changing);
+                        refresh_binding(&g, Some(program));
+                        return;
+                    }
+                    drop(changing);
+                    super::super::shader_cache::record_reject(&key);
+                }
+                pre_program = Some((src, key));
+            }
+        }
+        if pre_program.is_some() && super::super::shader_cache::should_retrieve_binary() {
+            let param_addr = g.native_address(c"glProgramParameteri");
+            if param_addr != 0 {
+                // SAFETY: GL_PROGRAM_BINARY_RETRIEVABLE_HINT (0x8257) = GL_TRUE (1).
+                unsafe {
+                    let set_param: unsafe extern "C" fn(u32, u32, i32) =
+                        std::mem::transmute(param_addr);
+                    set_param(program, 0x8257, 1);
+                }
+            }
+        }
+    }
     let changing = begin_change();
+    let start = cache_active.then(Instant::now);
     // SAFETY: Forward the guest arguments under this entry point’s native GLES contract.
     unsafe { call(program) };
-    let q = native!(g, c"glGetProgramiv", unsafe extern "C" fn(u32, u32, *mut i32));
+    let link_ns = start.map_or(0, |t| t.elapsed().as_nanos() as u64);
     let mut linked = 0;
     // SAFETY: The query writes to the local output of the declared GLES type.
     unsafe { q(program, 0x8b82, &mut linked) };
     if linked != 0 {
-        let attached = native!(
-            g,
-            c"glGetAttachedShaders",
-            unsafe extern "C" fn(u32, i32, *mut i32, *mut u32)
-        );
         let mut shaders = [0u32; 32];
         let mut written = 0;
         // SAFETY: The query writes to the local output of the declared GLES type.
@@ -232,6 +409,23 @@ unsafe extern "C" fn link_program(program: u32) {
             with_state(|s| s.linked(context, program, &shaders[..written.clamp(0, 32) as usize]));
             drop(changing);
             refresh_binding(&g, Some(program));
+            if cache_active {
+                if let Some((src, key)) = pre_program {
+                    let fetched = if super::super::shader_cache::should_retrieve_binary() {
+                        fetch_program_binary(&g, program)
+                    } else {
+                        None
+                    };
+                    super::super::shader_cache::record_miss(
+                        &src,
+                        &key,
+                        link_ns,
+                        fetched.as_ref().map(|(fmt, bytes)| (*fmt, bytes.as_slice())),
+                    );
+                } else {
+                    super::super::shader_cache::record_uncacheable_link(link_ns);
+                }
+            }
         }
     }
 }
@@ -342,8 +536,13 @@ unsafe extern "C" fn compile_shader(shader: u32) {
         return;
     };
     let call = native!(g, c"glCompileShader", unsafe extern "C" fn(u32));
+    let track_time = super::super::shader_cache::active();
+    let start = track_time.then(Instant::now);
     // SAFETY: Forward the guest arguments under this entry point’s native GLES contract.
     unsafe { call(shader) };
+    if let Some(start) = start {
+        super::super::shader_cache::record_compile_ns(start.elapsed().as_nanos() as u64);
+    }
     let q = native!(g, c"glGetShaderiv", unsafe extern "C" fn(u32, u32, *mut i32));
     let mut compiled = 0;
     // SAFETY: The query writes to the local output of the declared GLES type.

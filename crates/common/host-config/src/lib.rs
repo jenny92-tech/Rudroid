@@ -363,6 +363,34 @@ impl HostConfig {
         true
     }
 
+    /// Bind guest paths once before the loader enters the game directory.
+    /// The deployment root and game_files belong to the launcher. Android
+    /// paths, including ../conf for saves, are relative to the game root.
+    pub fn bind_game_paths(&mut self, game: &std::path::Path) -> Result<(), String> {
+        let paths = self.table.get_mut("paths").and_then(toml::Value::as_table_mut)
+            .ok_or("missing paths table")?;
+        // A relative path has the same meaning before and after its target is created.
+        let bind = |value: &mut toml::Value| -> Result<(), String> {
+            if let toml::Value::String(raw) = value {
+                if !raw.is_empty() {
+                    *raw = checked_path(&game.join(&*raw))?.to_owned();
+                }
+            }
+            Ok(())
+        };
+        for key in ["android_package_code", "android_files", "android_cache",
+                    "android_external_files", "android_data", "library"] {
+            if let Some(value) = paths.get_mut(key) { bind(value)?; }
+        }
+        for key in ["android_obb_dirs", "android_source_dirs"] {
+            if let Some(entries) = paths.get_mut(key).and_then(toml::Value::as_array_mut) {
+                for value in entries { bind(value)?; }
+            }
+        }
+        paths.insert("game_files".into(), toml::Value::String(checked_path(game)?.into()));
+        Ok(())
+    }
+
     // ---- typed views over the well-known sections ----
 
     pub fn paths(&self) -> Paths {
@@ -537,6 +565,62 @@ impl HostConfig {
     /// Serialize the parsed table back to canonical TOML for cross-DSO readers.
     pub fn to_toml_string(&self) -> Result<String, toml::ser::Error> {
         toml::to_string(&self.table)
+    }
+
+    /// Resolve one logical handheld button or D-pad slot (`a`, `b`, `x`, `y`,
+    /// `start`, `select`, `l1`, `r1`, `up`, `down`, `left`, `right`) through
+    /// `[input.dpad_remap]` and `[input.remap]` using the shared SDL adapter
+    /// precedence (`back` overrides `select`; `l1`/`r1` fall back to
+    /// `leftshoulder`/`rightshoulder`), returning the uppercase keycode stem
+    /// without a leading `KEYCODE_`. Returns `None` if an explicit entry has an
+    /// invalid type or unknown D-pad direction.
+    pub fn resolve_input_keycode(&self, slot: &str) -> Option<String> {
+        let str_or = |key: &str, default: &str| -> Option<String> {
+            match self.node(key) {
+                Some(value) => value.as_str().map(str::to_owned),
+                None => Some(default.to_owned()),
+            }
+        };
+        let (button, default) = if matches!(slot, "up" | "down" | "left" | "right") {
+            let value = str_or(&format!("input.dpad_remap.{slot}"), slot)?;
+            let dir_idx = parse_dpad_direction(&value)?;
+            (
+                DPAD_REMAP_KEYS[dir_idx].to_owned(),
+                format!("DPAD_{}", DPAD_DIRECTION_NAMES[dir_idx]),
+            )
+        } else {
+            let name = match slot {
+                "select" if self.node("input.remap.back").is_some() => "back",
+                "l1" if self.node("input.remap.l1").is_none() => "leftshoulder",
+                "r1" if self.node("input.remap.r1").is_none() => "rightshoulder",
+                _ => slot,
+            };
+            (name.to_owned(), format!("BUTTON_{slot}"))
+        };
+        let raw = str_or(&format!("input.remap.{button}"), &default)?.to_ascii_uppercase();
+        Some(raw.strip_prefix("KEYCODE_").unwrap_or(&raw).to_owned())
+    }
+}
+
+fn checked_path(path: &std::path::Path) -> Result<&str, String> {
+    let text = path.to_str().ok_or("game path must be UTF-8")?;
+    if text.len() >= rudroid_common::host_api::PATH_CAPACITY || text.contains('\0') {
+        return Err(format!("invalid or overlong game path: {}", path.display()));
+    }
+    Ok(text)
+}
+
+pub const DPAD_DIRECTION_NAMES: [&str; 4] = ["up", "down", "left", "right"];
+pub const DPAD_REMAP_KEYS: [&str; 4] = ["dpup", "dpdown", "dpleft", "dpright"];
+
+/// Parse a D-pad direction token (`up`/`dpup`/`dpad_up`, etc.) into 0..4.
+pub fn parse_dpad_direction(value: &str) -> Option<usize> {
+    match value.to_ascii_lowercase().as_str() {
+        "up" | "dpup" | "dpad_up" => Some(0),
+        "down" | "dpdown" | "dpad_down" => Some(1),
+        "left" | "dpleft" | "dpad_left" => Some(2),
+        "right" | "dpright" | "dpad_right" => Some(3),
+        _ => None,
     }
 }
 

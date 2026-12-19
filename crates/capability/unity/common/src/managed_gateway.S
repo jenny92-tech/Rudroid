@@ -1,5 +1,5 @@
 // INPUT:  checked AAPCS64 scalar/reference method plans and Rust dispatch
-// OUTPUT:  sixteen private gateways and rudroid_managed_call_original
+// OUTPUT:  thirty-two private gateways and rudroid_managed_call_original
 // POS:    preserves integer/SIMD arguments and unwind frames without casting arbitrary C prototypes
 // SPDX-License-Identifier: LicenseRef-Rudroid-NC-SourceShare-1.0
 .text
@@ -14,19 +14,19 @@ rudroid_managed_slot_\index:
     b .Lmanaged_gateway
 .size rudroid_managed_slot_\index, .-rudroid_managed_slot_\index
 .endm
-.irp index,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+.irp index,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
 SLOT \index
 .endr
 
 // Frame: x0..x8 + padding (80), q0..q7 (128), result x0/x1 (16),
-// result q0/q1 (32) = 256 bytes; saved x29/x30 follows at 256.
+// result q0..q3 (64, supports 1..=4 lane HFA returns) = 288 bytes; saved x29/x30 follows at 288.
 .p2align 2
 .type .Lmanaged_gateway, %function
 .Lmanaged_gateway:
     .cfi_startproc
-    sub sp, sp, #272
-    .cfi_def_cfa_offset 272
-    stp x29, x30, [sp, #256]
+    sub sp, sp, #304
+    .cfi_def_cfa_offset 304
+    stp x29, x30, [sp, #288]
     .cfi_offset 29, -16
     .cfi_offset 30, -8
     stp x0, x1, [sp, #0]
@@ -41,13 +41,16 @@ SLOT \index
     stp xzr, xzr, [sp, #208]
     stp xzr, xzr, [sp, #224]
     stp xzr, xzr, [sp, #240]
+    stp xzr, xzr, [sp, #256]
+    stp xzr, xzr, [sp, #272]
     mov w0, w16
     mov x1, sp
     bl rudroid_managed_dispatch
     ldp x0, x1, [sp, #208]
     ldp q0, q1, [sp, #224]
-    ldp x29, x30, [sp, #256]
-    add sp, sp, #272
+    ldp q2, q3, [sp, #256]
+    ldp x29, x30, [sp, #288]
+    add sp, sp, #304
     .cfi_def_cfa_offset 0
     ret
     .cfi_endproc
@@ -77,6 +80,7 @@ rudroid_managed_call_original:
     blr x16
     stp x0, x1, [x19, #208]
     stp q0, q1, [x19, #224]
+    stp q2, q3, [x19, #256]
     ldp x19, x30, [sp], #16
     .cfi_def_cfa_offset 0
     ret

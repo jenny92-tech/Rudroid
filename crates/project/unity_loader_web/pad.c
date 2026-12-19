@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include <glob.h>
-#include "../../common/joydev.h"
+#include "../../capability/linux/joydev/joydev.h"
 #include <sched.h>
 #include <sys/mount.h>
 #include "settings.h"

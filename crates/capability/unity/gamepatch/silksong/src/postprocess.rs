@@ -13,7 +13,6 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::thread::ThreadId;
 
 type Start = unsafe extern "C-unwind" fn(*mut c_void, *mut c_void);
 static ORIGINAL: Original<Start> = Original::new();
@@ -94,14 +93,14 @@ thread_local! {
     static ENGINE: RefCell<Option<(usize, Option<Engine>)>> = const { RefCell::new(None) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
-use rudroid_unity_common::gamepatch_support::ReentryGuard;
+use rudroid_unity_common::gamepatch_support::{OwnerThread, ReentryGuard};
 
 pub(super) struct Runtime {
     host: HostApiV0,
     names: Vec<&'static CStr>,
     sprite_percent: u32,
     binding: Mutex<Option<Il2cpp>>,
-    owner: Mutex<Option<ThreadId>>,
+    owner: OwnerThread,
 }
 
 impl Runtime {
@@ -124,7 +123,7 @@ impl Runtime {
             names,
             sprite_percent: features.decorative_sprite_percent as u32,
             binding: Mutex::new(None),
-            owner: Mutex::new(None),
+            owner: OwnerThread::new(),
         }
     }
     fn log(&self, message: &str) {
@@ -173,13 +172,8 @@ impl Runtime {
         let Some(api) = *lock(&self.binding) else {
             return;
         };
-        {
-            let current = std::thread::current().id();
-            let mut owner = lock(&self.owner);
-            if owner.is_some_and(|id| id != current) {
-                return;
-            }
-            *owner = Some(current);
+        if !self.owner.claim_or_match() {
+            return;
         }
         let Some(_guard) = ReentryGuard::enter(&BUSY) else { return; };
         // Finished sentinel prevents reentry/unwind from reinitializing or repeating a prune.

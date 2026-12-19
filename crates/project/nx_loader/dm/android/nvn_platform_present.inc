@@ -194,7 +194,13 @@ NVN(nvnWindowInitialize,NVNboolean,NVNwindow *window,const NVNwindowBuilder *b) 
     void *native=dm_vk_native_window();
     if(!native || (void *)(uintptr_t)s->native!=native)die("Android NVN window requires currently bound real Surface");
     win_t *w=(void *)window;memset(w,0,sizeof(*w));w->magic=MAGIC('W','I','N','D');w->native=s->native;
-    w->ntex=s->ntex;w->interval=s->interval;memcpy(w->tex,s->tex,sizeof(w->tex));android_present_log(w);return 1;
+    w->ntex=s->ntex;w->interval=s->interval;memcpy(w->tex,s->tex,sizeof(w->tex));
+#ifdef DM_LINUX_SOULKNIGHT
+    /* Linux shares this presenter. Mark only the actual swapchain serials
+     * so an unrelated render target of the same size stays full-sized. */
+    for(int i=0;i<w->ntex;i++)mtl_xv_window_tex(CTX(w->tex[i])->serial);
+#endif
+    android_present_log(w);return 1;
 }
 NVN(nvnWindowFinalize,void,NVNwindow *window) {x_drain();mtl_finish();memset(window,0,sizeof(win_t));}
 NVN(nvnWindowSetPresentInterval,void,NVNwindow *window,int interval) {

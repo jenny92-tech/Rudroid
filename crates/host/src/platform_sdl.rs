@@ -295,6 +295,60 @@ pub fn probe_vulkan(capabilities: &[LoadedCapability]) -> Result<HostSessionRepo
     crate::host_platform::validate_session_report(&report, GraphicsApi::Vulkan)?;
     Ok(report)
 }
+
+/// Standalone GLES shader cache stamp check or corpus precompilation.
+/// No guest code is mapped; the creating thread owns and drops the SDL session.
+pub fn run_shader_cache(
+    capabilities: &[LoadedCapability],
+    config: &HostConfig,
+    cache_root: &std::path::Path,
+    corpus_path: &std::path::Path,
+    check_only: bool,
+) -> Result<rudroid_common::sdl_abi::CRudroidShaderCacheReport, String> {
+    let backend = Backend::find(capabilities).ok_or("no supported display backend deployed")?;
+    let api = backend.api()?;
+    let root_c = std::ffi::CString::new(cache_root.to_string_lossy().as_bytes())
+        .map_err(|_| "shader cache directory contains NUL".to_owned())?;
+    let corpus_c = std::ffi::CString::new(corpus_path.to_string_lossy().as_bytes())
+        .map_err(|_| "shader corpus path contains NUL".to_owned())?;
+    let major = config.get_i64("gpu.glMajorVersionOverride", 3).clamp(1, 3) as i32;
+    let minor = config.get_i64("gpu.glMinorVersionOverride", 2).clamp(0, 9) as i32;
+    let policy_bits = (u32::from(config.get_bool("gpu.shaderGles2Rewrite", false)))
+        | (u32::from(config.get_bool("gpu.disableScreenRefraction", false)) << 1)
+        | (u32::from(config.get_bool("gpu.skipDisabledShaderDraws", false)) << 2);
+    let mut report = rudroid_common::sdl_abi::CRudroidShaderCacheReport::default();
+    type ShaderCacheRun = unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        i32,
+        i32,
+        u32,
+        c_int,
+        *mut rudroid_common::sdl_abi::CRudroidShaderCacheReport,
+    ) -> c_int;
+    // SAFETY: pinned same-kit platform_sdl_runtime library; exact C ABI matching `sdl_abi.rs`.
+    unsafe {
+        let run: libloading::Symbol<ShaderCacheRun> = backend
+            .capability
+            .library()
+            .get(api::SHADER_CACHE_RUN.as_bytes())
+            .map_err(|e| format!("shader cache entry unavailable in deployed kit: {e}"))?;
+        if run(
+            root_c.as_ptr(),
+            corpus_c.as_ptr(),
+            major,
+            minor,
+            policy_bits,
+            i32::from(check_only),
+            &mut report,
+        ) != 0
+        {
+            return Err(fetch_sdl_last_error(api.last_error)
+                .unwrap_or_else(|| "shader cache run failed without a diagnostic".into()));
+        }
+    }
+    Ok(report)
+}
 impl DisplaySession for Session<'_> {
     fn report(&self) -> Result<HostSessionReport, String> {
         let mut raw = CSdlReport {

@@ -1,0 +1,135 @@
+name: Release ARM64 Kit & Tools
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Mark GitHub Release as pre-release (recommended for rapid iterations)"
+        required: false
+        type: boolean
+        default: true
+      run_tests:
+        description: "Run ARM64 Rust & Python verification tests before publishing"
+        required: false
+        type: boolean
+        default: true
+      publish_release:
+        description: "Create GitHub Release (disable for dry-run artifact-only builds)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-sdk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build Unified ARM64 Release (GLIBC <= 2.28)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build pinned ARM64 toolchain image (rudroid-rust-gles:20260917)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: crates/scripts/rudroid-rust-gles.Dockerfile
+          platforms: linux/arm64
+          tags: rudroid-rust-gles:20260917
+          load: true
+          cache-from: type=gha,scope=rudroid-rust-gles-20260917
+          cache-to: type=gha,scope=rudroid-rust-gles-20260917,mode=max
+
+      - name: Restore Cargo registry cache
+        uses: actions/cache@v4
+        with:
+          path: crates/target/docker-linux-arm64/cargo
+          key: rudroid-arm64-cargo-${{ hashFiles('crates/Cargo.lock') }}
+          restore-keys: |
+            rudroid-arm64-cargo-
+
+      - name: Build full ARM64 Release kit (--release --sdl)
+        run: bash crates/scripts/docker-rust.sh build --release --sdl
+
+      - name: Build and test standalone unity-tools CLI (ARM64 Release)
+        run: bash crates/scripts/docker-rust.sh unity-tools
+
+      - name: Run ARM64 Rust & host Python tests
+        if: ${{ inputs.run_tests }}
+        run: |
+          bash crates/scripts/docker-rust.sh test --release -- \
+            -p rudroid-unity-common \
+            -p rudroid-unity-il2cpp-hook \
+            -p rudroid-unity-plugin-lua \
+            -p rudroid-unity-player-lifecycle \
+            --lib --tests
+          bash crates/scripts/docker-rust.sh test --release -- \
+            -p rudroid-unity-loader --test il2cpp_patch_config
+          python3 -B -m unittest discover -s crates/scripts -p 'test_*.py'
+          python3 -B -m unittest tools/tests/test_rudroid_sdk.py -v
+
+      - name: Audit & package unified Release tarball (v<YYYYMMDD>-<kit_short6>)
+        id: pkg
+        run: |
+          python3 -B crates/scripts/package-sdk-release.py \
+            --build crates/target/docker-linux-arm64/target/release \
+            --unity-tools crates/target/docker-linux-arm64/target/unity-tools/release/rudroid-unity-tools \
+            --out release-out \
+            --repo-url "https://github.com/${{ github.repository }}" \
+            --git-sha "${{ github.sha }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Smoke-test unpacked Release archive (`unity-tools` & `stage` default vs `--with-lua`)
+        run: |
+          mkdir -p smoke-unpack
+          tar -xzf "${{ steps.pkg.outputs.release_archive }}" -C smoke-unpack
+          REL_DIR="smoke-unpack/rudroid-arm64-linux-${{ steps.pkg.outputs.version }}"
+          "$REL_DIR/bin/rudroid-unity-tools" plugin-check "$REL_DIR/sdk/examples"
+          python3 -B "$REL_DIR/tools/rudroid_sdk.py" plugin check "$REL_DIR/sdk/examples/"
+          python3 -B "$REL_DIR/tools/rudroid_sdk.py" stage \
+            --kit "$REL_DIR/kit" --unity 6 --out smoke-stage-default
+          test -x smoke-stage-default/rudroid
+          test ! -e smoke-stage-default/rudroid.runtime/libplugin_lua.so
+          python3 -B "$REL_DIR/tools/rudroid_sdk.py" stage \
+            --kit "$REL_DIR/kit" --unity 6 --with-lua --out smoke-stage-lua
+          test -x smoke-stage-lua/rudroid
+          test -f smoke-stage-lua/rudroid.runtime/libplugin_lua.so
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rudroid-arm64-${{ steps.pkg.outputs.version }}
+          path: release-out/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pkg.outputs.tag }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists for this exact date and kit build ID." >&2
+            exit 1
+          fi
+          FLAGS=(--title "Rudroid $TAG" --notes-file release-out/RELEASE_NOTES.md)
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            "${{ steps.pkg.outputs.release_archive }}" \
+            release-out/SHA256SUMS.txt \
+            release-out/release-manifest.json \
+            "${FLAGS[@]}"

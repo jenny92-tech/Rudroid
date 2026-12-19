@@ -16,9 +16,7 @@ pub(super) fn register(env:JniEnv)->i32 {
     env.register_class(ACTIVITY,&[Native::new1(c"SetSurfaceFrameRate",c"(F)V",frame_rate)])
 }
 pub(super) fn initialize(env:JniEnv)->bool {
-    let unity=env.find_class(c"com/unity3d/player/UnityPlayer");
-    let activity=env.get_static_object_field(unity,env.get_static_field_id(unity,c"currentActivity",c"Landroid/app/Activity;"));
-    env.delete_local_ref(unity);
+    let activity=rudroid_common::jni_abi::current_unity_activity(env);
     if activity.is_null(){return false;}
     let class=env.get_object_class(activity);
     let field=env.get_field_id(class,c"PressedStates",c"[Z");

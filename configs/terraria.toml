@@ -13,8 +13,7 @@ android_package_code = "./"
 android_external_files = "../conf/files/"
 android_files = "../conf/"
 android_cache = "../cache/"
-android_obb_dirs = ["./gamedata/"]
-android_source_dirs = ["./gamedata/"]
+android_obb_dirs = ["./"]
 
 [package]
 packageName = "com.and.games505.TerrariaPaid"

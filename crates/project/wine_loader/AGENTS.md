@@ -10,7 +10,7 @@ The device selects an environment. The environment resolves the game’s request
 
 ## Constraints
 
-Preserve the Je-Wine shell, bottle, environment and save contracts. Never package a used image or prefix. Only LoongOS 1.4.0.36 has a registered Wine environment. Retain [the original license](LICENSE) and the upstream provenance and notices.
+Preserve the Je-Wine shell, bottle, environment and save contracts. Never package a used image or prefix. Verified registration remains LoongOS 1.4.0.36 / MiniLoong. `rg-vita-pro-anbernic` is experimental (ANBERNIC V1.0.1 / RK3576): pathway smoked, gameplay not verified; Ports entry is card-root `ports/` → `roms/windows`, not system Wine. Retain [the original license](LICENSE) and the upstream provenance and notices.
 
 ## Contents
 

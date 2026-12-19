@@ -187,6 +187,7 @@ fn model() -> (Fixture, Box<State>) {
         std::mem::offset_of!(Hud, hidden),
     ] {
         f.fields.push(Box::new(F {
+            name: CString::new(format!("f_{offset}")).unwrap(),
             offset,
             kind: ctype,
             flags: 0,
@@ -304,7 +305,7 @@ fn hud_applies_after_original_preserves_vectors_and_cleans_all_roots() {
         x: [0; 10],
         q: [0; 128],
         result_x: [0; 2],
-        result_q: [0; 32],
+        result_q: [0; 64],
     };
     frame.x[0] = &mut hud as *mut _ as u64;
     frame.x[2] = plan.method.as_ptr() as u64;

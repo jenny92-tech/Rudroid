@@ -8,18 +8,18 @@ Rudroid 的硬件、玩法或性能验收，第三方许可须按所用快照分
 [固定上游版本](https://github.com/wild1walker/portmaster-unity/tree/7f617e282953f8981ca4a38537277a8a9983ff90)
 提供桌面 Unity 检查、数据转换、ARM Player 准备与端口模板。
 Rudroid 的[主机工具](../tools/README.md#桌面-unity-移植准备)复用上游转换与制包 CLI。
-[原生 Mono 运行时](../crates/docs/UNITY-MONO.md)由 Rudroid 的 `unityloader` 加载 Player、上游脚本桥与 Mono JIT。
+[原生 Mono 运行时](../crates/docs/SUPPORT.md#原生-arm64-unity-mono)由 Rudroid 的 `unityloader` 加载 Player、上游脚本桥与 Mono JIT。
 标题资源、存档、商用 Player 和设备依赖由制作者分别准备。发行时须保留实际使用的组件许可。
 
 ### 桌面游戏的宿主差异
 
 | 环节 | 已读到的上游机制 | Rudroid 的落点与验收 |
 |---|---|---|
-| Mono 启动与原生插件 | [mono64](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/runtime/host/mono64.c) 初始化桥，传入客体动态库解析函数，映射 Player 请求的库名。[插件表](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/runtime/host/plugins.c) 区分 Android ARM 库、Linux 库、指定兼容实现和缺失。 | Rudroid 的可选 `unity_mono` 读取制备清单与插件映射，通过现有 ELF loader 为 Player 注册桥。配置与依赖见[原生 Mono](../crates/docs/UNITY-MONO.md)。 |
+| Mono 启动与原生插件 | [mono64](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/runtime/host/mono64.c) 初始化桥，传入客体动态库解析函数，映射 Player 请求的库名。[插件表](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/runtime/host/plugins.c) 区分 Android ARM 库、Linux 库、指定兼容实现和缺失。 | Rudroid 的可选 `unity_mono` 读取制备清单与插件映射，通过现有 ELF loader 为 Player 注册桥。配置与依赖见[原生 Mono](../crates/docs/SUPPORT.md#原生-arm64-unity-mono)。 |
 | 游戏内的帧率与画质 | [framerate.c](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/runtime/host/framerate.c) 处理桌面游戏在 Android Player 上的目标帧率和垂直同步语义；[quality.c](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/runtime/host/quality.c) 对游戏运行时重新设置的画质应用可选上限。 | 明确区分应用设定的目标 FPS 与实际合成提交。移植某项策略前，在同存档、内部分辨率、骑行路线与前台合成条件下，分别开关该项验证画面、平均 FPS 和 P95 帧间隔。 |
-| 过场视频 | [媒体实现](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/runtime/media/um_codec.c) 依设备与所带库选择硬解或软件解码。 | Rudroid 的 [media fallback](../crates/capability/android/media_fallback/AGENTS.md) 只提供明确的未支持返回。遇到过场阻塞的标题时，按编码格式验画面、声音同步、跳过和停止释放。 |
+| 过场视频 | [媒体实现](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/runtime/media/um_codec.c) 依设备与所带库选择硬解或软件解码。 | Rudroid 的 `android_media_fallback` 只提供明确的未支持返回。遇到过场阻塞的标题时，按编码格式验画面、声音同步、跳过和停止释放。 |
 
-KTC 在同一设备、同一存档与显示设置下的结果见[原生 Mono 验收](../crates/docs/ACCEPTANCE.md#原生-arm64-unity-mono-验收)。
+KTC 在同一设备、同一存档与显示设置下的结果见[支持与 Mono 验收](../crates/docs/SUPPORT.md#原生-arm64-unity-mono)。
 
 ### 桌面 Mono 程序集如何在 ARM64 Player 上执行
 
@@ -69,7 +69,7 @@ Rudroid 复用自己的 ELF/JNI/SDL 边界；不复制 RWX 写页、无限 detac
 
 Rudroid 已有有界 GL 元数据和关闭策略后的直通路径。Apple Metal 驻留及音频 QoS
 不能直接移植到 Mali/Linux，也不为此增加 GLES 重放线程。未复制上游运行时代码；
-引擎池缩小、长音频等本地取舍见 [性能决策](../crates/docs/PERFORMANCE-AUDIT.md)。
+引擎池缩小、长音频等本地取舍见 [运行策略与性能决策](../crates/docs/RUNTIME-AND-PERF.md)。
 
 ## Aurknix 音频与 DMC
 
@@ -84,7 +84,7 @@ Rudroid 已有有界 GL 元数据和关闭策略后的直通路径。Apple Metal
 [Libretro rate control](https://docs.libretro.com/development/cores/dynamic-rate-control/)。
 [PX30 DMC/DFI 补丁](https://github.com/AveyondFly/distribution_rocknix/blob/5b530ab8bc3e7b88ef6d3eff9a55374c9b741dfb/projects/ROCKNIX/devices/RK3326/patches/linux/026-px30-dmc-devfreq.patch)
 依赖 ATF ABI、共享内存、设备树与供电，用户态 loader 不能补齐缺失固件支持。
-不复制板级频档或改系统 governor，见 [测量边界](../crates/docs/PERFORMANCE-AUDIT.md#音频与平台调参的证据边界)。
+不复制板级频档或改系统 governor，见 [测量边界](../crates/docs/RUNTIME-AND-PERF.md#测量口径与被拒绝策略)。
 
 ## Vulkan
 
@@ -102,9 +102,8 @@ surface 转接 SDL Wayland，GBM allocator 提供准确 DMA-BUF/AFBC 布局；
 
 上游关于透明度和同步的补丁需满足当前 compositor/驱动前提，不能仅换 fourcc 或
 升级全部依赖就宣称修复。当前机型门禁、全尺寸合成及未通过的视觉情况见
-[运行策略](../crates/docs/RUNTIME-POLICY.md#可选-vulkan-后端)、
-[显示边界](../crates/docs/PERFORMANCE-AUDIT.md#显示与-vulkan-边界)和
-[支持范围](../crates/docs/ACCEPTANCE.md)。
+[运行策略与性能决策](../crates/docs/RUNTIME-AND-PERF.md)和
+[支持范围](../crates/docs/SUPPORT.md)。
 
 ## 平台与 Mono
 
@@ -113,4 +112,4 @@ SDL 是统一接口，Wayland/X11/KMSDRM 的可用性取决于固件编译和权
 present 成功，已有合成器/SDL 旋转不能重复处理。
 
 存在 Assembly-CSharp.dll 不等于系统 Mono 能运行 Unity；仍需匹配 player、runtime、
-ABI、JNI/PInvoke 及生命周期。桌面 Mono 的 ARM64 路径已有 [KTC 真机验收](../crates/docs/ACCEPTANCE.md#原生-arm64-unity-mono-验收)。ARM32 和其他 Unity 版本仍按[移植指南](../crates/docs/HANDHELD-PORTING-WORKFLOW.md)分别验证。
+ABI、JNI/PInvoke 及生命周期。桌面 Mono 的 ARM64 路径已有 [KTC 真机验收](../crates/docs/SUPPORT.md#原生-arm64-unity-mono)。ARM32 和其他 Unity 版本仍按[移植指南](../crates/docs/PORTING.md)分别验证。

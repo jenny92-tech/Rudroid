@@ -7,16 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { HUD_METRIC_CELLS=27 };
+enum { HUD_METRIC_CELLS=38 };
 static struct {
-    int enabled,log_samples,bottom_center,started,fps_valid,rss_valid,wrapped;
+    int enabled,log_samples,bottom_center,wrapped,draw_wrapped;
     unsigned scale;
-    uint64_t fps_sample_ns,ram_sample_ns,frames,rss_bytes;
-    double fps;
+    unsigned identity_cells;
     uint8_t *draw_target;unsigned draw_width,draw_height,draw_scale;int draw_bgra;
-    char metrics[48],identity[52];
+    char metrics[72],identity[52];
 } hud;
 
+static PortkitSampler sampler;
 static void label(char *out,size_t capacity,const char *value){
     if(!value||!*value)value="unknown";
     size_t i=0;
@@ -25,22 +25,27 @@ static void label(char *out,size_t capacity,const char *value){
     }
     out[i]=0;
 }
+int portkit_hud_requested(void){
+    const char *enabled=getenv("PORTKIT_PERF_OVERLAY");
+    if(!enabled)enabled=getenv("DM_LINUX_STATUS_HUD");
+    return enabled&&!strcmp(enabled,"1");
+}
 void dm_linux_status_hud_init(const char *api,const char *renderer){
-    const char *enabled=getenv("DM_LINUX_STATUS_HUD");
+    sampler=(PortkitSampler){0};
     const char *position=getenv("DM_LINUX_STATUS_HUD_POSITION");
     const char *log=getenv("DM_LINUX_STATUS_HUD_LOG");
     memset(&hud,0,sizeof hud);hud.scale=1;
-    hud.enabled=enabled&&!strcmp(enabled,"1");
+    hud.enabled=portkit_hud_requested();
     hud.bottom_center=position&&!strcmp(position,"bottom-center");
     hud.log_samples=log&&!strcmp(log,"1");
     char api_name[18],device_name[32];
     label(api_name,sizeof api_name,api);label(device_name,sizeof device_name,renderer);
     snprintf(hud.identity,sizeof hud.identity,"%s | %s",api_name,device_name);
-    if(hud.enabled)fprintf(stderr,"LINUX_STATUS_HUD %s rss_sample_ms=500 fps_sample_ms=1000\n",hud.identity);
+    hud.identity_cells=(unsigned)strlen(hud.identity);
 }
 int dm_linux_status_hud_rect(unsigned output_width,unsigned output_height,DmLinuxHudRect *rect){
     if(!hud.enabled||output_width<16||output_height<12)return 0;
-    unsigned identity_cells=(unsigned)strlen(hud.identity);
+    unsigned identity_cells=hud.identity_cells;
     unsigned single_width=8+6*(HUD_METRIC_CELLS+3+identity_cells);
     hud.scale=output_width>=2*single_width&&output_height>=24?2u:1u;
     hud.wrapped=output_width<single_width&&output_height>=23;
@@ -55,32 +60,17 @@ int dm_linux_status_hud_rect(unsigned output_width,unsigned output_height,DmLinu
     }
     return 1;
 }
-static int sample(uint64_t now,uint64_t frames){
-    int fps_tick=!hud.started||now<hud.fps_sample_ns||now-hud.fps_sample_ns>=1000000000;
-    int changed=fps_tick;
-    if(fps_tick){
-        if(hud.started&&now>hud.fps_sample_ns&&frames>=hud.frames){
-            hud.fps=(double)(frames-hud.frames)*1e9/(double)(now-hud.fps_sample_ns);hud.fps_valid=1;
-        }else hud.fps_valid=0;
-        hud.fps_sample_ns=now;hud.frames=frames;
-    }
-    if(!hud.started||now<hud.ram_sample_ns||now-hud.ram_sample_ns>=500000000){
-        hud.ram_sample_ns=now;hud.rss_valid=0;changed=1;
-        FILE *file=fopen("/proc/self/status","r");
-        if(file){
-            char line[192];unsigned long long kib;
-            while(fgets(line,sizeof line,file))if(sscanf(line,"VmRSS: %llu kB",&kib)==1){
-                if(kib<=UINT64_MAX/1024){hud.rss_bytes=(uint64_t)kib*1024;hud.rss_valid=1;}break;
-            }
-            fclose(file);
-        }
-    }
-    hud.started=1;if(!changed)return 0;
-    char fps[24],ram[32];
-    if(hud.fps_valid)snprintf(fps,sizeof fps,"%.1f",hud.fps);else strcpy(fps,"--.-");
-    if(hud.rss_valid)snprintf(ram,sizeof ram,"%.0f MiB",(double)hud.rss_bytes/1048576);else strcpy(ram,"-- MiB");
-    snprintf(hud.metrics,sizeof hud.metrics,"FPS %s | RSS %s",fps,ram);
-    if(hud.log_samples&&fps_tick&&hud.fps_valid)fprintf(stderr,"LINUX_STATUS %s | %s\n",hud.metrics,hud.identity);
+// Formatting runs only on a fresh snapshot. Identical rounded values do not
+// invalidate the GPU texture, even when the underlying counters changed.
+static int format_metrics(const PortkitMetrics *m){
+    char fps[24]="--.-", ms[24]="--.-", rss[32]="N/A", next[sizeof hud.metrics];
+    if(m->timing_valid)snprintf(fps,sizeof fps,"%.1f",m->fps);
+    if(m->timing_valid && m->fps>0)snprintf(ms,sizeof ms,"%.1f",m->frame_ms);
+    if(m->rss_valid)snprintf(rss,sizeof rss,"%.0f",(double)m->rss_bytes/1048576);
+    snprintf(next,sizeof next,"FPS %.10s | %.10s MS | RSS %.12s MIB",fps,ms,rss);
+    if(hud.log_samples && m->timing_valid)fprintf(stderr,"LINUX_STATUS %s | %s\n",next,hud.identity);
+    if(!strcmp(next,hud.metrics))return 0;
+    strcpy(hud.metrics,next);
     return 1;
 }
 /* Hand-authored 5x7 row glyphs, matching the controller keyboard's bitmap style. */
@@ -106,6 +96,7 @@ static void text(uint8_t *pixels,unsigned width,unsigned height,unsigned y,const
         if(c>='A'&&c<='Z')rows=letters[c-'A'];
         else if(c>='0'&&c<='9')rows=digits[c-'0'];
         else {switch(c){
+            case '/':for(int i=0;i<7;i++)special[i]=1u<<(i*4/6);break;
             case '-':special[3]=31;break;case '.':special[6]=4;break;
             case '|':for(int i=0;i<7;i++)special[i]=4;break;
             case '(':special[0]=special[6]=2;for(int i=1;i<6;i++)special[i]=4;break;
@@ -123,9 +114,15 @@ static void text(uint8_t *pixels,unsigned width,unsigned height,unsigned y,const
 int dm_linux_status_hud_pixels(uint8_t *pixels,unsigned width,unsigned height,int bgra,
                               uint64_t now_ns,uint64_t presented_frames){
     if(!hud.enabled||!pixels||!width||!height)return 0;
-    int changed=sample(now_ns,presented_frames);
-    if(!changed&&hud.draw_target==pixels&&hud.draw_width==width&&hud.draw_height==height&&hud.draw_scale==hud.scale&&hud.draw_bgra==bgra)return 0;
-    hud.draw_target=pixels;hud.draw_width=width;hud.draw_height=height;hud.draw_scale=hud.scale;hud.draw_bgra=bgra;
+    PortkitMetrics snapshot;
+    const PortkitMetrics *update=portkit_sample(&sampler,now_ns,presented_frames,portkit_process_rss,&snapshot)?&snapshot:NULL;
+    return portkit_hud_render(pixels,width,height,bgra,update);
+}
+int portkit_hud_render(uint8_t *pixels,unsigned width,unsigned height,int bgra,const PortkitMetrics *snapshot){
+    if(!hud.enabled||!pixels||!width||!height)return 0;
+    int changed=snapshot && format_metrics(snapshot);
+    if(!changed&&hud.draw_wrapped==hud.wrapped&&hud.draw_target==pixels&&hud.draw_width==width&&hud.draw_height==height&&hud.draw_scale==hud.scale&&hud.draw_bgra==bgra)return 0;
+    hud.draw_wrapped=hud.wrapped;hud.draw_target=pixels;hud.draw_width=width;hud.draw_height=height;hud.draw_scale=hud.scale;hud.draw_bgra=bgra;
     for(size_t i=0,n=(size_t)width*height;i<n;i++){
         pixels[4*i]=16;pixels[4*i+1]=16;pixels[4*i+2]=16;pixels[4*i+3]=255;
     }
@@ -133,7 +130,7 @@ int dm_linux_status_hud_pixels(uint8_t *pixels,unsigned width,unsigned height,in
         text(pixels,width,height,2*hud.scale,hud.metrics,bgra);
         text(pixels,width,height,13*hud.scale,hud.identity,bgra);
     }else{
-        char line[104];
+        char line[128];
         snprintf(line,sizeof line,"%s | %s",hud.metrics,hud.identity);
         text(pixels,width,height,2*hud.scale,line,bgra);
     }

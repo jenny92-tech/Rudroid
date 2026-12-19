@@ -18,6 +18,10 @@
 #include "nvn_vk_classic_plan.h"
 #ifdef DM_LINUX_HOST
 #include "../../linux/title_config.h"
+#ifdef DM_LINUX_SOULKNIGHT
+#include "../../linux/soulknight_ns/handheld_targets.h"
+#include "../../linux/soulknight_ns/texture_edges.h"
+#endif
 #endif
 #include "nvn_vk_menu_scene.h"
 #include "nvn_vk_pipeline_store.h"
@@ -339,6 +343,11 @@ uint64_t profile_uniform_deferred,profile_uniform_flushes,profile_uniform_snapsh
     uint32_t texture_used,texture_free_count,texture_free[LIMIT_OBJECTS],texture_table[2*LIMIT_OBJECTS];
     uint64_t texture_incarnation,registry_revision,pool_revision,binding_revision[6],ssbo_revision[6],texbind_revision[6],driver_revision[6][2];DriverCacheEntry driver_cache[6][2];
     int disable_binding_plans,enable_command_cache;
+#ifdef DM_LINUX_SOULKNIGHT
+    struct soul_window_extent soul_targets;
+    int soul_window_bound;
+    SoulEdgeCache soul_edges;
+#endif
     int force_vertex_split;
     int depth_bias_clamp,depth_clamp_available;
     uint64_t profile_cmd_issued[NVN_VK_CMD_STATE_COUNT],profile_cmd_skipped[NVN_VK_CMD_STATE_COUNT];
@@ -672,10 +681,24 @@ static void memory_release(VkDeviceMemory memory,uint64_t size,unsigned kind) {
     memory_stats.bytes[kind]-=size;memory_stats.allocations[kind]--;memory_stats.total_bytes-=size;
     pthread_mutex_unlock(&memory_mu);
 }
+#ifdef DM_LINUX_SOULKNIGHT
+#include "../../linux/soulknight_ns/snapshot_share.inc"
+#endif
 static void texture_snapshot_set(VTexture *t,uint8_t *snapshot,uint64_t size) {
-    uint64_t stored_size=size;
+    uint64_t stored_size=size,removed=t->cpu_snapshot_size;
+    int reused=0;
+#ifdef DM_LINUX_SOULKNIGHT
+    int eligible=snapshot&&size>=16384&&size<=UINT32_MAX&&
+        t->source.d.format>=NVN_FORMAT_RGBA_ASTC_4x4&&t->source.d.format<=NVN_FORMAT_RGBA_ASTC_12x12_SRGB;
+    uint32_t checksum=eligible?(uint32_t)adler32(1,snapshot,(uInt)size):0;
+    SoulBaseline *shared=eligible?soul_baseline_match(snapshot,size,checksum):NULL;
+    if(shared){
+        free(snapshot);snapshot=shared->bytes;stored_size=shared->stored_size;reused=1;
+    }
+    if(t->cpu_snapshot&&!soul_baseline_last(t->cpu_snapshot))removed=0;
+#endif
 #ifdef DM_LINUX_HOST
-    if(snapshot) {
+    if(snapshot&&!reused) {
         /* The raw representation already supports exact block comparisons.
          * Charge every admission, even after replacement, to bound the
          * extra storage over the entire run. */
@@ -684,15 +707,23 @@ static void texture_snapshot_set(VTexture *t,uint8_t *snapshot,uint64_t size) {
     }
 #endif
     pthread_mutex_lock(&memory_mu);
-    if(t->cpu_snapshot_size>memory_stats.cpu_baseline_bytes)die("CPU baseline ledger underflow",t->cpu_snapshot_size);
-    memory_stats.cpu_baseline_bytes-=t->cpu_snapshot_size;memory_stats.cpu_baseline_bytes+=stored_size;
+    if(removed>memory_stats.cpu_baseline_bytes)die("CPU baseline ledger underflow",t->cpu_snapshot_size);
+    memory_stats.cpu_baseline_bytes-=removed;
+    if(!reused)memory_stats.cpu_baseline_bytes+=stored_size;
     if(memory_stats.cpu_baseline_bytes>memory_stats.cpu_baseline_peak_bytes)memory_stats.cpu_baseline_peak_bytes=memory_stats.cpu_baseline_bytes;
     pthread_mutex_unlock(&memory_mu);
 #ifdef DM_LINUX_HOST
     void dm_linux_snapshot_release(uint8_t *,size_t,int);
     int dm_linux_snapshot_store(uint8_t **,size_t);
-    dm_linux_snapshot_release(t->cpu_snapshot,t->cpu_snapshot_size,t->cpu_snapshot_mapped);
+    if(removed)dm_linux_snapshot_release(t->cpu_snapshot,removed,t->cpu_snapshot_mapped);
+#ifdef DM_LINUX_SOULKNIGHT
+    if(shared)t->cpu_snapshot_mapped=shared->mapped;
+    else
+#endif
     t->cpu_snapshot_mapped=snapshot?dm_linux_snapshot_store(&snapshot,stored_size):0;
+#ifdef DM_LINUX_SOULKNIGHT
+    if(eligible&&!reused)soul_baseline_register(snapshot,size,stored_size,checksum,t->cpu_snapshot_mapped);
+#endif
 #else
     free(t->cpu_snapshot);
 #endif
@@ -1092,6 +1123,10 @@ static void backend_init(void) {
     {const char *value=getenv("DM_UNIFORM_SNAPSHOT");G.uniform_snapshot=value&&!strcmp(value,"1");}
 {const char *value=getenv("DM_UNIFORM_SHADER_BARRIER");G.uniform_shader_barrier=value&&!strcmp(value,"1");}
     {const char *value=getenv("DM_FRAME_PACING");G.frame_pacing=value&&!strcmp(value,"1");}
+#endif
+#ifdef DM_LINUX_SOULKNIGHT
+    G.soul_targets=soul_window_plan(getenv("DM_SOUL_HANDHELD_TARGETS"),getenv("DM_OPMODE"),
+        getenv("DM_SOUL_LOW_RESOLUTION"),&soul_render_size);
 #endif
     {const char *value=getenv("DM_RENDER_AREA_CLIP");G.render_area_clip=value&&!strcmp(value,"1");}
     {const char *identity=getenv("DM_SHADER_IDENTITY_CACHE");G.enable_identity_cache=identity&&atoi(identity)!=0;}
@@ -2677,12 +2712,22 @@ static void texture_fallback_bc(VTexture *t) {
     resource_probe_upload(t,&t->source,probe_started,staged);
 }
 
-static VTexture *texture_acquire(const tex_t *source,int upload,TextureRef ref,int sample_bc) {
+#ifdef DM_LINUX_SOULKNIGHT
+#include "../../linux/soulknight_ns/handheld_targets.inc"
+#endif
+typedef enum { TEXTURE_GENERAL,TEXTURE_ATTACHMENT,TEXTURE_PRESENT } TextureRole;
+static VTexture *texture_acquire(const tex_t *source,int upload,TextureRef ref,int sample_bc,TextureRole role) {
+#ifndef DM_LINUX_SOULKNIGHT
+    (void)role;
+#endif
     if(!source || !source->serial) die("texture serial",0);
     VTexture *t=texture_reference_get(ref);int found=0;uint32_t registry_slot=0;
     if(t&&t->serial!=source->serial)die("texture reference serial",source->serial);
     if(!t){registry_slot=texture_table_slot(source->serial,&found);if(found)t=&G.textures[G.texture_table[registry_slot]-1];}
     if(t) {
+#ifdef DM_LINUX_SOULKNIGHT
+        if(role==TEXTURE_GENERAL&&t->width!=t->source.d.width)soul_restore_target(t);
+#endif
         if(texture_is_native_bc(t)&&!sample_bc)texture_fallback_bc(t);
         uint32_t decoded_format;int decoded_bpp;
         if(upload&&!t->cpu_owned&&t->cpu_snapshot&&(native_astc(source->d.format)||nvn_bc_unpacked(source->d.format,&decoded_format,&decoded_bpp))&&nvn_dirty_since(source->mem,source->L.size,t->upload_stamp)){
@@ -2704,6 +2749,11 @@ static VTexture *texture_acquire(const tex_t *source,int upload,TextureRef ref,i
     t=&G.textures[resident_slot];memset(t,0,sizeof(*t));t->serial=source->serial;t->incarnation=++G.texture_incarnation;
     G.ntexture++;G.texture_table[registry_slot]=resident_slot+1;t->source=*source;t->version=1;
     t->width=source->d.width; t->height=one?1:source->d.height;t->depth=volume?source->d.depth:1;t->layout=VK_IMAGE_LAYOUT_UNDEFINED;
+#ifdef DM_LINUX_SOULKNIGHT
+    if(role==TEXTURE_ATTACHMENT){
+        t->width=G.soul_targets.width;t->height=G.soul_targets.height;
+    }
+#endif
     uint32_t decoded_format=0;
     int decoded_bpp=0;
     int bc=nvn_bc_unpacked(source->d.format,&decoded_format,&decoded_bpp);
@@ -2745,21 +2795,58 @@ upload_existing:
         uint64_t stamp=nvn_dirty_now();nvn_dirty_protect(source->mem,source->L.size);
         const uint8_t *upload_memory=source->mem;
         uint8_t *snapshot=NULL;
-        if(upload_bc||native_astc(source->d.format)){snapshot=malloc(source->L.size);if(!snapshot)die("compressed CPU baseline snapshot allocation",source->L.size);
-            memcpy(snapshot,source->mem,source->L.size);upload_memory=snapshot;}
+        int compressed=upload_bc||native_astc(source->d.format);
+        int compare=compressed&&t->cpu_owned&&t->cpu_snapshot&&t->cpu_snapshot_raw_size==source->L.size&&
+           !memcmp(&t->source.d,&source->d,sizeof source->d);
+        int same=0;
+        uint64_t compare_started=0;
+#ifdef DM_LINUX_SOULKNIGHT
+        uint64_t edge_registration=0;
+        size_t tail=(uintptr_t)source->mem%SOUL_EDGE_BYTES;
+        if(compare&&native_astc(source->d.format)&&t->cpu_snapshot_size<source->L.size&&
+           t->source.mem==source->mem&&t->source.L.size==source->L.size&&
+           !source_pool->v.external_fd_plus_one&&!source_pool->windowed&&
+           soul_edge_eligible(source->mem,source->L.size)){
+            compare_started=G.profile_detail?dm_android_nvn_clock_ns():0;
+            edge_registration=nvn_dirty_edge_registration(source->mem,source->L.size,SOUL_EDGE_BYTES,t->upload_stamp);
+            if(edge_registration)for(unsigned i=0;i<SOUL_EDGE_COUNT;i++){
+                SoulTextureEdges *entry=&G.soul_edges.slot[i];
+                if(entry->incarnation!=t->incarnation||entry->version!=t->version||
+                   entry->pool!=source_pool->serial||entry->registration!=edge_registration||
+                   entry->stamp!=t->upload_stamp)continue;
+                if(soul_edge_equal(entry,source->mem,source->L.size,tail)){
+                    entry->stamp=stamp;same=1;
+                    if(G.profile_detail)G.soul_edges.hits++;
+                }
+                break;
+            }
+        }
+#endif
+        if(compressed&&!same){
+            snapshot=malloc(source->L.size);if(!snapshot)die("compressed CPU baseline snapshot allocation",source->L.size);
+            memcpy(snapshot,source->mem,source->L.size);upload_memory=snapshot;
+        }
         /* A CPU-owned image still contains the previous complete upload.
-         * Dirty generations can also cover equal writes or neighbouring data;
-         * skip only after exact raw-byte equality with that upload's baseline.
-         * GPU writers clear cpu_owned: their image may differ even when these
-         * CPU bytes do not, so equality alone must not bypass that path.
-         * Matching metadata also retains the full upload's validation proof.
-         * stamp predates protection/copy, retaining any racing later write. */
-        if(snapshot&&t->cpu_owned&&t->cpu_snapshot&&t->cpu_snapshot_raw_size==source->L.size&&
-           !memcmp(&t->source.d,&source->d,sizeof source->d)){
-            uint64_t compare_started=G.profile_detail?dm_android_nvn_clock_ns():0;uint8_t *scratch=NULL;
-            const uint8_t *baseline=nvn_vk_snapshot_open(t->cpu_snapshot,t->cpu_snapshot_size,t->cpu_snapshot_raw_size,&scratch);
-            if(!baseline)die("compressed upload baseline decode",source->serial);
-            int same=!memcmp(snapshot,baseline,source->L.size);free(scratch);
+         * GPU writers clear cpu_owned, so equal CPU bytes must not hide them.
+         * A hit proves exact equality of every raw byte, by full comparison
+         * or protected interior plus a byte comparison of both partial pages.
+         * stamp predates protection/reads, retaining any racing later write. */
+        if(compare){
+            if(!same){
+                compare_started=G.profile_detail?dm_android_nvn_clock_ns():0;
+                uint8_t *scratch=NULL;
+                const uint8_t *baseline=nvn_vk_snapshot_open(t->cpu_snapshot,t->cpu_snapshot_size,t->cpu_snapshot_raw_size,&scratch);
+                if(!baseline)die("compressed upload baseline decode",source->serial);
+                same=!memcmp(snapshot,baseline,source->L.size);free(scratch);
+#ifdef DM_LINUX_SOULKNIGHT
+                if(same&&edge_registration){
+                    SoulTextureEdges *entry=&G.soul_edges.slot[G.soul_edges.next++%SOUL_EDGE_COUNT];
+                    entry->incarnation=t->incarnation;entry->version=t->version;
+                    entry->pool=source_pool->serial;entry->registration=edge_registration;entry->stamp=stamp;
+                    soul_edge_copy(entry,snapshot,source->L.size,tail);
+                }
+#endif
+            }
             if(G.profile_detail){G.profile_compressed_compares++;G.profile_compressed_compare_ns+=dm_android_nvn_clock_ns()-compare_started;}
             if(same){
                 free(snapshot);t->upload_stamp=stamp;
@@ -2792,7 +2879,23 @@ upload_existing:
     return t;
 }
 static VTexture *texture_get(const tex_t *source,int upload) {
-    return texture_acquire(source,upload,(TextureRef){0},0);
+    return texture_acquire(source,upload,(TextureRef){0},0,TEXTURE_GENERAL);
+}
+static VTexture *texture_attachment(const tex_t *source) {
+#ifdef DM_LINUX_SOULKNIGHT
+    if(G.soul_window_bound)
+        return texture_acquire(source,0,(TextureRef){0},0,TEXTURE_ATTACHMENT);
+#endif
+    return texture_get(source,0);
+}
+static VTexture *texture_present_source(const tex_t *source,const int *crop) {
+#ifdef DM_LINUX_SOULKNIGHT
+    if(crop&&soul_window_contains(G.soul_targets,crop[0],crop[1],crop[2],crop[3]))
+        return texture_acquire(source,0,(TextureRef){0},0,TEXTURE_PRESENT);
+#else
+    (void)crop;
+#endif
+    return texture_get(source,0);
 }
 static VTexture *slot_texture_use(TSlot *slot,int upload,int sampled) {
     /* Ghost candidates retain the original draw's image incarnation/version.
@@ -2808,7 +2911,7 @@ static VTexture *slot_texture_use(TSlot *slot,int upload,int sampled) {
             if(G.state.rt.color[i]&&G.state.rt.color[i]->serial==serial)sample_bc=0;
     }
     if(ghost.busy)sample_bc=1;
-    VTexture *t=texture_acquire(&slot->texture,upload,slot->resident,sample_bc);
+    VTexture *t=texture_acquire(&slot->texture,upload,slot->resident,sample_bc,TEXTURE_GENERAL);
     slot->resident=texture_reference(t);
     return t;
 }
@@ -4146,7 +4249,7 @@ static VkDescriptorSet bind_shader(VShader *s) {
        }
        else if(b->kind==RESOURCE_DEPTH_INPUT){
            if(!s->depth_input||!S.depth_input||!G.state.rt.depth)die("depth input descriptor state",0);
-           VTexture *t=texture_get(G.state.rt.depth,0);texture_transition(t,VK_IMAGE_LAYOUT_GENERAL);
+           VTexture *t=texture_attachment(G.state.rt.depth);texture_transition(t,VK_IMAGE_LAYOUT_GENERAL);
            VkImageSubresourceRange range=attachment_range(G.state.rt.depth,G.state.rt.has_dview?&G.state.rt.dview:NULL);
            range.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;
            VkImageViewCreateInfo view={.sType=VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,.image=t->image,
@@ -4858,7 +4961,7 @@ static VkRenderPass render_begin(int triangles) {
     if(S.in_pass && !G.disable_pass_reuse && !S.feedback_flags && !S.pass_feedback_flags && !S.depth_input && !S.pass_depth_input && read_only==S.pass_depth_read_only){
         for(int i=0;i<rt->n+(rt->depth?1:0);i++){
             const tex_t *source=i==rt->n?rt->depth:rt->color[i];if(!source)continue;
-            VTexture *t=texture_get(source,0);t->cpu_owned=0;{const view_t *av=i==rt->n?(rt->has_dview?&rt->dview:NULL):(rt->has_cview[i]?&rt->cview[i]:NULL);tex_attach_dirty(t,av&&av->set_levels?av->base_level:0);}
+            VTexture *t=texture_attachment(source);t->cpu_owned=0;{const view_t *av=i==rt->n?(rt->has_dview?&rt->dview:NULL):(rt->has_cview[i]?&rt->cview[i]:NULL);tex_attach_dirty(t,av&&av->set_levels?av->base_level:0);}
         }
         return S.passes[S.active_pass];
     }
@@ -4876,7 +4979,7 @@ static VkRenderPass render_begin(int triangles) {
         if(!source)continue;
         const view_t *v=is_depth?(rt->has_dview?&rt->dview:NULL):(rt->has_cview[i]?&rt->cview[i]:NULL);
         VkImageSubresourceRange range=attachment_range(source,v);
-        VTexture *t=texture_get(source,0);uint32_t tw=t->width>>range.baseMipLevel,th=t->height>>range.baseMipLevel;if(!tw)tw=1;if(!th)th=1;
+        VTexture *t=texture_attachment(source);uint32_t tw=t->width>>range.baseMipLevel,th=t->height>>range.baseMipLevel;if(!tw)tw=1;if(!th)th=1;
         if(G.present_count<1 || G.trace_frame)fprintf(stderr,"[nvn-vulkan] RT_ATTACHMENT index=%d depth=%d serial=%llu extent=%u,%u base_extent=%u,%u level=%u layer=%u count=%d nvn_format=%u gpu_format=%u\n",i,is_depth,(unsigned long long)source->serial,tw,th,source->d.width,source->d.height,range.baseMipLevel,range.baseArrayLayer,rt->n,source->d.format,t->format);
         /* NVN permits differently sized attachments. Vulkan framebuffer extent
          * must fit every attachment; its render area is their intersection. */
@@ -4999,6 +5102,20 @@ static void command_bind_profile(unsigned kind,int issued) {
 #include "nvn_vk_quad_batch.inc"
 static void draw(const p_draw *a,const p_draw_idx *idx,int instances,int base_instance) {
     if(!a&&!idx)die("draw parameters",0);
+#ifdef DM_LINUX_SOULKNIGHT
+    /* A full-image clear is clipped to the backing. Check actual draw
+     * coverage separately, after both scissor and viewport are available. */
+    if(G.soul_window_bound){
+        VkRect2D r=G.state.scissor;
+        if(!soul_window_contains(G.soul_targets,r.offset.x,r.offset.y,r.extent.width,r.extent.height)){
+            uint32_t prim=a?a->prim:idx->prim;
+            r=render_fragment_bounds(prim==NVN_DRAW_PRIMITIVE_TRIANGLES||prim==NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP||prim==NVN_DRAW_PRIMITIVE_TRIANGLE_FAN);
+            if(!soul_window_contains(G.soul_targets,r.offset.x,r.offset.y,r.extent.width,r.extent.height)){
+                pass_end();G.soul_window_bound=0;
+            }
+        }
+    }
+#endif
     /* Explicit work-attribution probes. These deliberately break rendering
      * and counter semantics; never enable them in a playable profile. */
     if(G.diagnostic_work&120u){
@@ -5504,7 +5621,7 @@ static void copy_b2t(const p_copy_b2t *p) {
 }
 static void clear_color(const p_clear_color *p) {
     if(p->mask!=15 || p->index<0 || p->index>=G.state.rt.n || !G.state.rt.color[p->index])die("clear-color target/mask/view",p->mask);
-    VTexture *t=texture_get(G.state.rt.color[p->index],0);VkRect2D s=G.state.scissor;
+    VTexture *t=texture_attachment(G.state.rt.color[p->index]);VkRect2D s=G.state.scissor;
     VkImageSubresourceRange range=attachment_range(&t->source,G.state.rt.has_cview[p->index]?&G.state.rt.cview[p->index]:NULL);
     unsigned w=t->width>>range.baseMipLevel,h=t->height>>range.baseMipLevel;if(!w)w=1;if(!h)h=1;
     if(G.state.scissor_set&&(!s.extent.width||!s.extent.height))return;
@@ -5534,7 +5651,7 @@ static void clear_ds(const p_clear_ds *p) {
     if(G.trace_frame)fprintf(stderr,"[nvn-vulkan] CLEAR_DS depth=%g depth_mask=%#x stencil=%#x stencil_mask=%#x serial=%llu\n",p->depth,p->depth_mask,p->stencil,p->stencil_mask,
         (unsigned long long)(G.state.rt.depth?G.state.rt.depth->serial:0));
     if(!G.state.rt.depth || (p->stencil_mask && p->stencil_mask!=255 && p->stencil_mask!=-1))die("depth/stencil clear target/mask",p->stencil_mask);
-    VTexture *t=texture_get(G.state.rt.depth,0);VkImageAspectFlags flags=0;
+    VTexture *t=texture_attachment(G.state.rt.depth);VkImageAspectFlags flags=0;
     if(p->depth_mask)flags|=VK_IMAGE_ASPECT_DEPTH_BIT;if(p->stencil_mask)flags|=VK_IMAGE_ASPECT_STENCIL_BIT;
     flags&=aspect(t->format);if(!flags)return;
     VkImageSubresourceRange range=attachment_range(&t->source,G.state.rt.has_dview?&G.state.rt.dview:NULL);range.aspectMask=flags;
@@ -5771,7 +5888,7 @@ static void zcull_data(const p_zcull *p,int restore) {
     if(p->address%32 || p->size<sizeof(NvnVkZCullRecord) || !pool_find(p->address,p->size,NULL))
         die("ZCull storage bounds/alignment",p->address);
     if(!G.state.rt.depth)die("ZCull without depth attachment",restore);
-    VTexture *depth=texture_get(G.state.rt.depth,0);
+    VTexture *depth=texture_attachment(G.state.rt.depth);
     if(!(aspect(depth->format)&VK_IMAGE_ASPECT_DEPTH_BIT))die("ZCull non-depth attachment",depth->format);
     VkImageSubresourceRange range=attachment_range(&depth->source,G.state.rt.has_dview?&G.state.rt.dview:NULL);
     unsigned width=depth->width>>range.baseMipLevel,height=depth->height>>range.baseMipLevel;
@@ -5895,7 +6012,11 @@ static void execute(const uint8_t *p,unsigned depth) {
         case OP_SET_RT:payload_check(&h,sizeof(p_set_rt));G.setrt_total++;
             if(!memcmp(&G.state.rt,a,sizeof(p_set_rt))){G.setrt_same++;if(!G.disable_setrt_skip)break;}
             if(S.nuniform_pending)G.profile_uniform_observations[OP_SET_RT]++;
-            uniform_flush_all();pending_clears_flush();pass_end();memcpy(&G.state.rt,a,sizeof(p_set_rt));break;
+            uniform_flush_all();pending_clears_flush();pass_end();memcpy(&G.state.rt,a,sizeof(p_set_rt));
+#ifdef DM_LINUX_SOULKNIGHT
+            G.soul_window_bound=soul_bound_window(&G.state.rt);
+#endif
+            break;
         case OP_CLEAR_COLOR:payload_check(&h,sizeof(p_clear_color));clear_color((const p_clear_color *)a);break;
         case OP_CLEAR_DS:payload_check(&h,sizeof(p_clear_ds));clear_ds((const p_clear_ds *)a);break;
         case OP_VIEWPORTS:{payload_check(&h,sizeof(p_viewports));const p_viewports *v=(const void *)a;if(v->first || v->n!=1)die("multiple viewports",v->n);
@@ -6452,7 +6573,7 @@ uint64_t mtl_present(const tex_t *source,double period,const int crop[4]) {
      * Reuse the existing clock read and keep normal launches silent. */
     if(G.frame_pacing)fprintf(stderr,"[nvn-vulkan] FRAME_PACING frame=%llu mono_ns=%llu\n",(unsigned long long)G.present_count+1,(unsigned long long)present_started);
     (void)period;if(!G.window)die("original game present requires Surface",0);sub_begin_ctx(&G.submission_slot2);
-    VTexture *t=texture_get(source,0);if(aspect(t->format)!=VK_IMAGE_ASPECT_COLOR_BIT)die("present depth texture",t->format);
+    VTexture *t=texture_present_source(source,crop);if(aspect(t->format)!=VK_IMAGE_ASPECT_COLOR_BIT)die("present depth texture",t->format);
     swapchain_make(t->format);
     if(G.present_count<2 || G.trace_frame)fprintf(stderr,"[nvn-vulkan] PRESENT_FORMAT frame=%llu source=%llu source_mem=%p source_format=%u swap_format=%u source_extent=%u,%u swap_extent=%u,%u\n",(unsigned long long)G.present_count+1,(unsigned long long)source->serial,source->mem,t->format,G.swap_format,t->width,t->height,G.swap_extent.width,G.swap_extent.height);
     const char *capture_root=hot_env("DM_FRAME_DIR",G.env_frame_dir);VBuffer capture={0};
@@ -6520,9 +6641,13 @@ uint64_t mtl_present(const tex_t *source,double period,const int crop[4]) {
     /* The handheld's native output may be 4:3 while the Switch image is 16:9.
      * Fit the actual source crop instead of stretching it or clipping a window
      * larger than the desktop. This changes scanout only, not guest rendering. */
-    if((uint64_t)destination_width*(uint32_t)h>(uint64_t)destination_height*(uint32_t)w)
-        destination_width=(uint32_t)((uint64_t)destination_height*(uint32_t)w/(uint32_t)h);
-    else destination_height=(uint32_t)((uint64_t)destination_width*(uint32_t)h/(uint32_t)w);
+    int fit_w=w,fit_h=h;
+#ifdef DM_LINUX_SOULKNIGHT
+    soul_scanout_ratio(&soul_render_size,&fit_w,&fit_h);
+#endif
+    if((uint64_t)destination_width*(uint32_t)fit_h>(uint64_t)destination_height*(uint32_t)fit_w)
+        destination_width=(uint32_t)((uint64_t)destination_height*(uint32_t)fit_w/(uint32_t)fit_h);
+    else destination_height=(uint32_t)((uint64_t)destination_width*(uint32_t)fit_h/(uint32_t)fit_w);
     if(!destination_width)destination_width=1;if(!destination_height)destination_height=1;
     destination_x=(G.swap_extent.width-destination_width)/2;
     destination_y=(G.swap_extent.height-destination_height)/2;
@@ -6930,6 +7055,12 @@ uint64_t mtl_present(const tex_t *source,double period,const int crop[4]) {
                 (unsigned long long)G.present_count+1,(unsigned long long)G.profile_compressed_compares,
                 (unsigned long long)G.profile_compressed_same_uploads,(unsigned long long)G.profile_compressed_same_bytes,
                 G.profile_compressed_compare_ns/1e6);
+#ifdef DM_LINUX_SOULKNIGHT
+            if(G.soul_edges.hits)fprintf(stderr,"[nvn-vulkan] ASTC_EDGE_PROFILE frame=%llu hits=%llu compared_bytes=%llu\n",
+                (unsigned long long)G.present_count+1,(unsigned long long)G.soul_edges.hits,
+                (unsigned long long)G.soul_edges.hits*SOUL_EDGE_BYTES);
+            G.soul_edges.hits=0;
+#endif
             G.profile_compressed_compares=G.profile_compressed_compare_ns=G.profile_compressed_same_uploads=G.profile_compressed_same_bytes=0;
         }
         G.profile_uniform_deferred=G.profile_uniform_flushes=G.profile_uniform_snapshots=G.profile_uniform_snapshot_bytes=G.profile_uniform_shader_barriers=0;
@@ -7053,7 +7184,7 @@ void dm_vk_write_texels(const tex_t *source,const view_t *view,const NVNcopyRegi
     int cube=source->d.target==NVN_TEXTURE_TARGET_CUBEMAP || source->d.target==NVN_TEXTURE_TARGET_CUBEMAP_ARRAY;
     int array=source->d.target==NVN_TEXTURE_TARGET_2D_ARRAY || source->d.target==NVN_TEXTURE_TARGET_1D_ARRAY;
     int one=source->d.target==NVN_TEXTURE_TARGET_1D;
-    if((source->d.target!=NVN_TEXTURE_TARGET_2D&&!volume&&!cube&&!array&&!one) || ((!bc)&&(bw!=1 || bh!=1)) || !bytes ||
+    if((source->d.target!=NVN_TEXTURE_TARGET_2D&&!volume&&!cube&&!array&&!one) || (!bc && !native_astc(source->d.format) && (bw!=1 || bh!=1)) || !bytes ||
        source->d.samples>1 || (view&&view->set_format&&view->format!=source->d.format) ||
        (view&&view->set_target&&view->target!=source->d.target) ||
        (source->d.format>=NVN_FORMAT_DEPTH16&&source->d.format<=NVN_FORMAT_DEPTH32F_STENCIL8))
@@ -7077,19 +7208,49 @@ void dm_vk_write_texels(const tex_t *source,const view_t *view,const NVNcopyRegi
     if(!pool_find((uint64_t)(uintptr_t)source->mem,source->L.size,NULL))die("CPU texture write storage",source->serial);
     /* Update only the addressed block-linear bytes. GPU-owned pixels outside
      * the region are retained in the image and never re-uploaded from RAM. */
+#ifdef DM_LINUX_SOULKNIGHT
+    /* Full, tightly packed 2D writes use the same block-linear addresses as
+     * the scalar reference below. Keep aliasing and strided writes in their
+     * original order. Only admit a complete layout within the owned storage. */
+    uintptr_t src=(uintptr_t)data,dst=(uintptr_t)source->mem;
+    int full_write=source->d.target==NVN_TEXTURE_TARGET_2D&&source->d.levels==1&&
+        source->L.layers==1&&!level&&!layer&&!base&&slices==1&&!bc&&
+        !r->xoffset&&!r->yoffset&&(uint32_t)r->width==width&&(uint32_t)r->height==height&&
+        pitch==full_row&&block_rows==rows&&(size_t)row==pitch&&
+        ((src>dst?src-dst:dst-src)>=source->L.size)&&
+        (uint64_t)full_row*rows==source->L.size;
+    uint64_t previous_incarnation=G.texture_incarnation;
+    if(full_write){
+        nvn_texlayout layout;nvn_tex_layout(&source->d,&layout);
+        if(layout.size!=source->L.size)die("CPU texture write layout size",source->serial);
+        dm_guest_write_prepare(source->mem,source->L.size);
+        if(nvn_swizzle(&source->d,level,layer,data,pitch,source->mem))die("CPU texture write layout",source->serial);
+    }else
+#endif
     for(int z=0;z<r->depth;z++)for(size_t y=0;y<block_rows;y++)for(size_t x=0;x<pitch;x++) {
         uint64_t offset=base+nvn_bl_offset((uint32_t)((size_t)(r->xoffset/bw)*bytes+x),r->yoffset/bh+y,r->zoffset+z,full_row,rows,th,td);
         if(offset>=source->L.size)die("CPU texture write storage bounds",offset);
         source->mem[offset]=((const uint8_t *)data)[(size_t)z*img+(size_t)y*row+x];
     }
     VTexture *t=texture_get(source,1);
-    size_t upload_row=bc?(size_t)r->width*t->bpp:pitch,upload_image=upload_row*r->height;
+#ifdef DM_LINUX_SOULKNIGHT
+    /* A newly materialized CPU-owned image was completely staged from
+     * these exact guest bytes by texture_get. Preserve the synchronous fence. */
+    if(full_write&&t->cpu_owned&&t->incarnation>previous_incarnation){
+        mtl_sub_commit();
+        return;
+    }
+#endif
+    /* BC is decoded to texels here. Native ASTC retains its block rows.
+     * The Vulkan copy extent stays in texels even for the last partial block. */
+    size_t upload_row=bc?(size_t)r->width*t->bpp:pitch;
+    size_t upload_image=upload_row*(bc?(size_t)r->height:block_rows);
     VBuffer *staging=temporary(upload_image*r->depth,VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     if(bc) {
         /* Original BC bytes remain authoritative NVN storage. Expand only the
          * addressed region through the existing decoder; never re-encode BC. */
         for(int z=0;z<r->depth;z++)if(nvn_bc_decode(source->d.format,(const uint8_t *)data+(size_t)z*img,row,r->width,r->height,staging->map+(size_t)z*upload_image,upload_row))die("CPU texture BC decode",source->d.format);
-    } else for(int z=0;z<r->depth;z++)for(int y=0;y<r->height;y++)memcpy(staging->map+(size_t)z*upload_image+(size_t)y*upload_row,(const uint8_t *)data+(size_t)z*img+(size_t)y*row,pitch);
+    } else for(int z=0;z<r->depth;z++)for(size_t y=0;y<block_rows;y++)memcpy(staging->map+(size_t)z*upload_image+(size_t)y*upload_row,(const uint8_t *)data+(size_t)z*img+(size_t)y*row,pitch);
     all_barrier();texture_transition(t,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy copy={.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,level,layer,1},
         .imageOffset={r->xoffset,r->yoffset,r->zoffset},.imageExtent={r->width,r->height,r->depth}};
@@ -7144,7 +7305,13 @@ double mtl_gpu_ms(uint64_t frame) { (void)frame;return -1; }
 int mtl_gpu_span(uint64_t frame,uint64_t *a,uint64_t *b) { (void)frame;(void)a;(void)b;return 0; }
 int mtl_link_active(void) { return 0; } /* No Android frame-link service has been installed. */
 int mtl_link_wait_tick(uint64_t timeout) { (void)timeout;return 0; }
-void mtl_xv_window_tex(uint64_t serial) { (void)serial; } /* No cross-frame store-elision ledger exists. */
+void mtl_xv_window_tex(uint64_t serial) {
+#ifdef DM_LINUX_SOULKNIGHT
+    soul_register_window(serial);
+#else
+    (void)serial;
+#endif
+}
 void mtl_ub_present(double ms) { (void)ms; } /* Disabled diagnostic experiment. */
 uint64_t mtl_upload_bytes(void) { uint64_t n=0;for(uint32_t i=0;i<G.texture_used;i++)if(G.textures[i].serial&&G.textures[i].cpu_owned)n+=(uint64_t)G.textures[i].width*G.textures[i].height*G.textures[i].bpp;return n; }
 

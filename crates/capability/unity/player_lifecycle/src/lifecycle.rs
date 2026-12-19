@@ -7,6 +7,7 @@
 
 use std::ffi::{c_int, c_void, CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,9 @@ use rudroid_common::registry::{RudroidModuleEvent, HostStr};
 use rudroid_common::runtime_policy::{remaining_frame_time, resolve_target_fps, DEFAULT_TARGET_FPS};
 use rudroid_common::ModuleKind;
 use rudroid_unity_common::{
+    runtime_control::{
+        RuntimeControlServiceV1, MAX_DYNAMIC_TARGET_FPS, RUNTIME_CONTROL_SERVICE_ABI,
+    },
     unity_startup_policy_from_api, BootView, UnityRenderThread, UnityStartupPolicy,
 };
 
@@ -82,6 +86,25 @@ struct GuestSession {
 }
 
 static SESSIONS: HandleTable<GuestSession> = HandleTable::new();
+static ACTIVE_TARGET_FPS: AtomicU32 = AtomicU32::new(DEFAULT_TARGET_FPS);
+
+extern "C" fn set_dynamic_target_fps(fps: u32) -> c_int {
+    if fps > MAX_DYNAMIC_TARGET_FPS {
+        return -1;
+    }
+    ACTIVE_TARGET_FPS.store(fps, Ordering::Release);
+    0
+}
+
+extern "C" fn get_dynamic_target_fps() -> u32 {
+    ACTIVE_TARGET_FPS.load(Ordering::Acquire)
+}
+
+static RUNTIME_CONTROL_SERVICE: RuntimeControlServiceV1 = RuntimeControlServiceV1 {
+    abi_version: RUNTIME_CONTROL_SERVICE_ABI,
+    set_target_fps: Some(set_dynamic_target_fps),
+    get_target_fps: Some(get_dynamic_target_fps),
+};
 
 impl GuestSession {
     fn log(&self, message: &str) {
@@ -224,6 +247,8 @@ fn prepare_spec(spec: &'static Spec, api: Option<&'static HostApiV0>) -> *mut c_
         spec.render_sleep_us,
     );
     let target_fps = resolve_target_fps(api.config_i64(c"unity.target_fps", i64::from(DEFAULT_TARGET_FPS)));
+    ACTIVE_TARGET_FPS.store(target_fps, Ordering::Release);
+    let _ = api.register_service_typed(&RUNTIME_CONTROL_SERVICE);
     let signal_vsync_before_render = api.config_bool(c"unity.signal_vsync_before_render", true);
 
     let boot_view = match publish_boot_overlay(api, &log_on) {
@@ -324,7 +349,7 @@ fn verify_native_player(api: &HostApiV0, policy: &UnityStartupPolicy) -> Result<
     use std::path::PathBuf;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let root = api
-        .config_string(c"paths.game_files", 4096)
+        .config_path(c"paths.game_files")
         .map(PathBuf::from)
         .unwrap_or_else(|| cwd.clone());
     let root = if root.is_absolute() {
@@ -565,6 +590,7 @@ fn run_separate_player(session:std::sync::Arc<GuestSession>,main_base:usize,env:
             else if input_enabled && creator_error.is_null() && !stopping.load(std::sync::atomic::Ordering::Acquire) {
                 input.pump_with(session.player as JObject,session.player_class_handle as JObject,
                     |event|super::soft_input::consume(env,session.player as JObject,event))
+                    .and_then(|quit|super::soft_input::tick(env,session.player as JObject).map(|_|quit))
             } else {Ok(false)};
         if let Some((class,method))=&sync_snapshot {
             if !env.exception_check() && observed_at.elapsed()>=Duration::from_secs(1) {
@@ -708,6 +734,7 @@ fn run_player(session:&GuestSession,main_base:usize,env:JniEnv,initialized:&mut 
                 Err(())
             } else {
                 input.as_mut().expect("creator input").pump_with(player,player_class,|event|super::soft_input::consume(env,player,event))
+                    .and_then(|quit|super::soft_input::tick(env,player).map(|_|quit))
             }
         };
         if let Some(started)=started {
@@ -775,7 +802,10 @@ fn run_player(session:&GuestSession,main_base:usize,env:JniEnv,initialized:&mut 
         let mut frame_work = log_progress.then(|| Box::new(rudroid_common::frame_timing::FrameWorkTiming::default()));
         if let Some(stats) = frame_work.as_mut() { stats.record(0, max_work_us); }
 
-        let delay = remaining_frame_time(session.target_fps, first_frame_started.elapsed())
+        let delay = remaining_frame_time(
+            ACTIVE_TARGET_FPS.load(Ordering::Relaxed),
+            first_frame_started.elapsed(),
+        )
             .max(Duration::from_micros(u64::from(session.render_sleep_us)));
         if !delay.is_zero() { std::thread::sleep(delay); }
         #[cfg(feature = "diag-probes")]
@@ -833,7 +863,10 @@ fn run_player(session:&GuestSession,main_base:usize,env:JniEnv,initialized:&mut 
             let delay = if reached_limit {
                 Duration::ZERO
             } else {
-                remaining_frame_time(session.target_fps, frame_started.elapsed())
+                remaining_frame_time(
+                    ACTIVE_TARGET_FPS.load(Ordering::Relaxed),
+                    frame_started.elapsed(),
+                )
                     .max(Duration::from_micros(u64::from(session.render_sleep_us)))
             };
             #[cfg(feature = "diag-probes")]

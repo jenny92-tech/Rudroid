@@ -1,4 +1,4 @@
-//! Ticket 44 CLI acceptance: drive the real `rudroid-unity-loader`
+//! Ticket 44 CLI acceptance: drive the real `rudroid`
 //! executable end to end against deployed fixture capabilities.
 //!
 //! The probe capability (deployed as `libandroid_base.so`) reads
@@ -12,7 +12,7 @@ use std::process::Command;
 
 use rudroid_test_support::cargo::{build_loader_fixture, ensure_workspace_cdylib};
 
-const BIN: &str = env!("CARGO_BIN_EXE_rudroid-unity-loader");
+const BIN: &str = env!("CARGO_BIN_EXE_rudroid");
 
 #[test]
 fn graphics_feature_query_needs_no_display_config_or_guest_and_reports_actual_runtime() {
@@ -24,6 +24,19 @@ fn graphics_feature_query_needs_no_display_config_or_guest_and_reports_actual_ru
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
     let stdout=String::from_utf8(output.stdout).unwrap();
     assert!(!stdout.contains("result=started") && !stdout.contains("[SDL]"));
+    let installed = scratch_dir("installed-rudroid");
+    let binary = installed.join("rudroid");
+    std::fs::copy(BIN, &binary).unwrap();
+    let kit = installed.join("rudroid.runtime");
+    std::fs::create_dir(&kit).unwrap();
+    std::fs::copy(dir.join("libplatform_sdl_runtime.so"), kit.join("libplatform_sdl_runtime.so")).unwrap();
+    let probe = Command::new(&binary).current_dir(&dir).arg("--graphics-features").output().unwrap();
+    assert!(probe.status.success());
+    assert_eq!(probe.stdout, stdout.as_bytes());
+    std::fs::write(dir.join("game.toml"), "[").unwrap();
+    let invalid_config = Command::new(&binary).current_dir(&dir).arg("game.toml").output().unwrap();
+    assert!(!invalid_config.status.success());
+    assert!(String::from_utf8_lossy(&invalid_config.stderr).contains("invalid host config TOML"));
     let features=std::env::var("RUDROID_KIT_FEATURES").unwrap_or_default();
     assert_eq!(stdout.trim().split(',').any(|s|s=="gles"),features.contains("/sdl"));
     assert_eq!(stdout.trim().split(',').any(|s|s=="vulkan-scale"),features.contains("/vulkan"));
@@ -44,11 +57,56 @@ fn vulkan_probe_failure_never_starts_guest_or_claims_a_frame() {
     let stderr=String::from_utf8(output.stderr).unwrap();
     assert!(!stdout.contains("RUDROID_VULKAN=1") && !stdout.contains("result=started"));
     assert!(stderr.contains("VULKAN-PROBE"),"{stderr}");
-    for extra in [vec!["--check"],vec!["--config","missing.toml"],vec!["--graphics-features"]] {
+    for extra in [vec!["--config","missing.toml"],vec!["--graphics-features"]] {
         let output=Command::new(BIN).arg(&dir).arg("--probe-vulkan").args(extra).output().unwrap();
         assert_eq!(output.status.code(),Some(2));
         assert!(output.stdout.is_empty());
     }
+}
+
+#[test]
+fn shader_cache_cli_validates_flags_and_fails_cleanly_without_display() {
+    let dir = scratch_dir("shader-cache-cli");
+    let module = ensure_workspace_cdylib("rudroid-linux-sdl-runtime", "platform_sdl_runtime");
+    std::fs::copy(module, dir.join("libplatform_sdl_runtime.so")).unwrap();
+
+    // Missing --config returns usage error (exit 2).
+    let missing_cfg = Command::new(BIN)
+        .arg(&dir)
+        .arg("--check-shader-cache")
+        .output()
+        .unwrap();
+    assert_eq!(missing_cfg.status.code(), Some(2));
+
+    // Combining mutually exclusive modes returns usage error (exit 2).
+    let both = Command::new(BIN)
+        .arg(&dir)
+        .args(["--check-shader-cache", "--precompile-shaders", "--config", "missing.toml"])
+        .output()
+        .unwrap();
+    assert_eq!(both.status.code(), Some(2));
+
+    // With a valid config and invalid display driver, precompile fails cleanly without starting a guest.
+    let cfg = write_config(
+        &dir,
+        "[paths]\nandroid_cache = './cache'\n[gpu]\nshaderCache = true\n",
+    );
+    let corpus = dir.join("corpus.rshc");
+    std::fs::write(&corpus, b"RSHC\x01\x00\x00\x00\x00\x00\x00\x00").unwrap();
+    let output = Command::new(BIN)
+        .arg(&dir)
+        .args(["--precompile-shaders", "--config"])
+        .arg(&cfg)
+        .arg("--corpus")
+        .arg(&corpus)
+        .env("SDL_VIDEODRIVER", "not-a-real-driver")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stdout.contains("result=started") && !stdout.contains("SHADER_CACHE_DONE"));
+    assert!(stderr.contains("[SHADER-CACHE]"), "{stderr}");
 }
 
 /// Build the android_base-kind probe fixture (outside the workspace) into
@@ -100,15 +158,13 @@ fn run_cli(kit: &Kit, extra_args: &[&str]) -> (std::process::ExitStatus, String,
         // check-only assertion that verifies the probe never ran.
         .env("RUDROID_DIAGNOSTICS", "1")
         .output()
-        .expect("spawn rudroid-unity-loader");
+        .expect("spawn rudroid");
     (
         output.status,
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
 }
-
-const CONFIG_MISSING_GAMEDATA: &str = "[device]\ndisplayWidth = 1234\n[paths]\n";
 
 #[test]
 fn run_mode_requires_config() {
@@ -190,47 +246,6 @@ fn relative_game_root_and_deploy_dir_are_resolved_before_native_init() {
     assert!(stderr.contains("game cwd/config root verified by native init"), "{stderr}");
     assert!(stderr.contains("no engine profile capability"), "{stderr}");
     std::fs::remove_dir_all(kit.dir).unwrap();
-}
-
-#[test]
-fn check_mode_never_runs_guest_or_phases() {
-    let kit = probe_kit(
-        "check-mode",
-        &format!("{CONFIG_MISSING_GAMEDATA}game_files = \"/definitely-missing-gamedata\"\n"),
-    );
-    let (status, stdout, stderr) = run_cli(&kit, &["--check"]);
-    assert!(status.success(), "--check validates descriptors: {stderr}");
-    assert!(
-        stdout.contains("result=check-only") && stdout.contains("guest=not-started"),
-        "check banner must separate it from a game start: {stdout}"
-    );
-    assert!(
-        !stderr.contains("displayWidth"),
-        "phases must not run in check mode: {stderr}"
-    );
-    let _ = std::fs::remove_dir_all(&kit.dir);
-}
-
-#[test]
-fn rudroid_skip_guest_is_explicit_and_never_a_start() {
-    let kit = probe_kit(
-        "skip-guest",
-        &format!("{CONFIG_MISSING_GAMEDATA}game_files = \"/definitely-missing-gamedata\"\n"),
-    );
-    let output = Command::new(BIN)
-        .arg(&kit.dir)
-        .arg("--config")
-        .arg(&kit.config)
-        .env("RUDROID_SKIP_GUEST", "1")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "skip smoke succeeds: {output:?}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("result=skipped") && stdout.contains("NOT a game start"),
-        "skip must be explicit, never a start claim: {stdout}"
-    );
-    let _ = std::fs::remove_dir_all(&kit.dir);
 }
 
 #[test]

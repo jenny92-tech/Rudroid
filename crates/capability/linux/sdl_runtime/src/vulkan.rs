@@ -80,30 +80,21 @@ fn entry() -> Result<&'static ash::Entry, String> {
     }).as_ref().map_err(Clone::clone)
 }
 
-/// Query the physical pixel extent without raising the minimum SDL version for
-/// ordinary GLES sessions. Older SDL installations can still load this module;
-/// only an explicitly selected Vulkan session needs this optional entry.
+/// Query the physical pixel extent via the shared `sdl_wayland` C helper
+/// without raising the minimum SDL version for ordinary GLES sessions.
 pub(crate) fn pixel_extent(window: &sdl2::video::Window) -> Result<(i32, i32), String> {
-    type GetSize = unsafe extern "C" fn(*mut sdl2::sys::SDL_Window, *mut i32, *mut i32);
-    static QUERY: OnceLock<Result<(Option<libloading::Library>, GetSize), String>> = OnceLock::new();
-    let (_, query) = QUERY.get_or_init(|| {
-        // SAFETY: trusted system SDL2 C ABI. Prefer the already-linked process
-        // image (dlopen(NULL)) so non-standard SONAMEs work; fall back to
-        // libSDL2-2.0.so.0 and pin it for the copied function's lifetime.
-        unsafe {
-            let current = libloading::os::unix::Library::this();
-            if let Ok(symbol) = current.get::<GetSize>(b"SDL_GetWindowSizeInPixels\0") {
-                return Ok((None, *symbol));
-            }
-            let library = libloading::Library::new("libSDL2-2.0.so.0").map_err(|e| e.to_string())?;
-            let query = *library.get::<GetSize>(b"SDL_GetWindowSizeInPixels\0")
-                .map_err(|_| "Vulkan pixel extent requires SDL 2.26 or later".to_owned())?;
-            Ok((Some(library), query))
-        }
-    }).as_ref().map_err(Clone::clone)?;
+    extern "C" {
+        fn rudroid_sdl_window_pixel_size(
+            window: *mut sdl2::sys::SDL_Window,
+            width: *mut i32,
+            height: *mut i32,
+        ) -> i32;
+    }
     let (mut width, mut height) = (0, 0);
     // SAFETY: creator-owned live SDL window and uniquely writable scalar outputs.
-    unsafe { query(window.raw(), &mut width, &mut height) };
+    if unsafe { rudroid_sdl_window_pixel_size(window.raw(), &mut width, &mut height) } == 0 {
+        return Err(sdl2::get_error());
+    }
     Ok((width, height))
 }
 
@@ -187,7 +178,29 @@ struct Instance {
     android_surface: bool,
     create_wayland_surface: Option<vk::PFN_vkCreateWaylandSurfaceKHR>,
 }
-struct Device { native: ash::Device, present: Option<vk::PFN_vkQueuePresentKHR> }
+#[cfg(target_arch = "aarch64")]
+extern "C" {
+    fn portkit_wayland_create(display: usize, surface: usize, width: i32, height: i32, gpu: *const c_char) -> usize;
+    fn portkit_wayland_present(overlay: usize, frame: u64);
+    fn portkit_wayland_destroy(overlay: usize);
+}
+
+struct Device {
+    native: ash::Device,
+    present: Option<vk::PFN_vkQueuePresentKHR>,
+    #[cfg(target_arch = "aarch64")]
+    overlay: Option<Mutex<usize>>,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Drop for Device {
+    fn drop(&mut self) {
+        if let Some(handle) = self.overlay.take() {
+            // SAFETY: last device reference; SDL outlives all guest devices.
+            unsafe { portkit_wayland_destroy(handle.into_inner().unwrap_or_else(|e| e.into_inner())) };
+        }
+    }
+}
 #[derive(Default)]
 struct State { instance: Option<Arc<Instance>>, device: Option<Arc<Device>>, creating_instance: bool, creating_device: bool }
 pub(crate) struct Graphics {
@@ -459,7 +472,18 @@ unsafe extern "system" fn create_device(physical: vk::PhysicalDevice, info: *con
             let native = ash::Device::load(instance.native.fp_v1_0(), *output);
             let raw = (instance.native.fp_v1_0().get_device_proc_addr)(*output, c"vkQueuePresentKHR".as_ptr());
             let present = raw.map(|f|std::mem::transmute::<unsafe extern "system" fn(), vk::PFN_vkQueuePresentKHR>(f));
-            g.state.lock().unwrap_or_else(|p|p.into_inner()).device = Some(Arc::new(Device { native, present }));
+            #[cfg(target_arch = "aarch64")]
+            let overlay = if present.is_some() {
+                let gpu = instance.native.get_physical_device_properties(physical);
+                let handle = portkit_wayland_create(g.native.display, g.native.surface,
+                    g.dimensions.width, g.dimensions.height, gpu.device_name.as_ptr());
+                (handle != 0).then(|| Mutex::new(handle))
+            } else { None };
+            g.state.lock().unwrap_or_else(|p|p.into_inner()).device = Some(Arc::new(Device {
+                native, present,
+                #[cfg(target_arch = "aarch64")]
+                overlay,
+            }));
             rudroid_common::diagnostic!("[VULKAN] guest native device created; presentation entry={}", present.is_some());
         }
         result
@@ -507,11 +531,18 @@ unsafe extern "system" fn create_android_surface(instance: vk::Instance, info: *
 /// objects and writable per-swapchain results follow vkQueuePresentKHR's contract.
 unsafe extern "system" fn queue_present(queue: vk::Queue, info: *const vk::PresentInfoKHR<'_>) -> vk::Result {
     let Some(g) = active() else { return vk::Result::ERROR_DEVICE_LOST; };
-    let Some(call) = g.device().and_then(|d|d.present) else { return vk::Result::ERROR_EXTENSION_NOT_PRESENT; };
+    let Some(device) = g.device() else { return vk::Result::ERROR_EXTENSION_NOT_PRESENT; };
+    let Some(call) = device.present else { return vk::Result::ERROR_EXTENSION_NOT_PRESENT; };
     // SAFETY: exact native presentation prototype; no state lock crosses driver calls.
     let result = unsafe { call(queue, info) };
     if matches!(result, vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR) {
-        if g.presents.fetch_add(1, Ordering::Relaxed) == 0 {
+        let previous = g.presents.fetch_add(1, Ordering::Relaxed);
+        #[cfg(target_arch = "aarch64")]
+        if let Some(handle) = device.overlay.as_ref().and_then(|m| m.try_lock().ok()) {
+            // SAFETY: the device owns this child. Concurrent queues skip busy samples.
+            unsafe { portkit_wayland_present(*handle, g.presents.load(Ordering::Relaxed)) };
+        }
+        if previous == 0 {
             super::render_thread::first_present();
             rudroid_common::diagnostic!("[VULKAN] first guest frame presented");
         }

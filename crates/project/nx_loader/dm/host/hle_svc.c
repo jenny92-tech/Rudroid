@@ -13,6 +13,9 @@
 #include <time.h>
 #ifdef DM_LINUX_HOST
 #include "../linux/title_config.h"
+#ifdef DM_LINUX_SPARSE_STACK_COPY
+#include "../linux/sparse_copy.h"
+#endif
 #endif
 #ifdef DM_LINUX_WIDE_ALIAS
 #include "../linux/alias_private_pools.h"
@@ -673,7 +676,12 @@ static uint64_t soul_svc_dispatch_body(int num, uint64_t *regs, uint64_t orig_ad
         changing_control_mapping((void *)lo,(size_t)(hi-lo));
         int mapping_result=mprotect((void *)lo,hi-lo,PROT_READ|PROT_WRITE);changed_control_mapping();
         if(mapping_result)die("MapMemory mprotect errno=%d",errno);
-        memcpy((void *)dst, (void *)src, size);   // 搬移语义：映射期间源区不被访问（Horizon 把它设为不可访问） | move semantics: the source region is not accessed while mapped (Horizon makes it inaccessible)
+        // Horizon borrows the source until the exact matching UnmapMemory.
+#ifdef DM_LINUX_SPARSE_STACK_COPY
+        dm_linux_copy_changed_pages((void *)dst,(void *)src,size);
+#else
+        memcpy((void *)dst,(void *)src,size);
+#endif
         if (dm_map_insert_exact(g_map, &g_nmap, MAX_MAP, dst, size, src, 0x0B /*MappedMemory*/, DM_MAP_KIND_STACK))
             die("MapMemory ledger insert after preflight");
         pthread_mutex_unlock(&g_map_lock);
@@ -688,7 +696,19 @@ static uint64_t soul_svc_dispatch_body(int num, uint64_t *regs, uint64_t orig_ad
         if (k < 0) {
             pthread_mutex_unlock(&g_map_lock);
             LOG("UnmapMemory 与映射不符 %#llx+%#llx", dst, size); regs[0] = 0xD401; return 0; }
-        memcpy((void *)src, (void *)dst, size);
+#ifdef DM_LINUX_SPARSE_STACK_COPY
+        dm_linux_copy_changed_pages((void *)src,(void *)dst,size);
+        /* The private stack slot is dead after copy-back. Never touch a
+         * neighbouring mapping on larger host pages. Reclaim is optional. */
+        size_t page=dm_host_page_size();
+        if(page&&!(dst%page)&&!(size%page)){
+            changing_control_mapping((void *)dst,size);
+            (void)madvise((void *)dst,size,MADV_DONTNEED);
+            changed_control_mapping();
+        }
+#else
+        memcpy((void *)src,(void *)dst,size);
+#endif
         dm_map_remove_at(g_map, &g_nmap, k);
         pthread_mutex_unlock(&g_map_lock);
         regs[0] = 0; return 0;

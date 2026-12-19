@@ -25,8 +25,8 @@ int main(void){
         {0x80000000,1,1920,1080,1},{0x20000000,2,640,480,1}
     };
     for(unsigned i=0;i<sizeof cases/sizeof *cases;i++)CHECK(aspect_invoke(p,cases[i].flags,cases[i].changed,cases[i].w,cases[i].h)==cases[i].want);
-    static const int modes[][2]={{640,480},{480,360},{320,240}};
-    for(unsigned mode=0;mode<3;mode++){
+    static const int modes[][2]={{640,480},{480,360},{320,240},{854,480},{726,408},{1024,768},{1440,1080}};
+    for(unsigned mode=0;mode<sizeof modes/sizeof *modes;mode++){
         CHECK(!mprotect(p,page,PROT_READ|PROT_WRITE));
         CHECK(soul_aspect_stub_size(p+16,(uintptr_t)p+64,(uintptr_t)p+256,modes[mode][0],modes[mode][1]));
         __builtin___clear_cache((char *)p,(char *)p+264);CHECK(!mprotect(p,page,PROT_READ|PROT_EXEC));
@@ -36,5 +36,5 @@ int main(void){
         CHECK(aspect_invoke(p,0x80000000,1,1920,1080)==1);
     }
     uint32_t b;CHECK(!soul_aspect_branch(0x100000000ull,0x108000000ull,&b));CHECK(soul_aspect_branch(0x108000000ull,0x100000000ull,&b));CHECK(!soul_aspect_branch(4,9,&b));CHECK(!munmap(p,page));
-    puts("{\"passed\":true,\"cases\":24,\"actual_a64_hook_and_stub\":true,\"original_predicate_preserved\":true,\"branch_reach_checked\":true}");return 0;
+    puts("{\"passed\":true,\"cases\":40,\"actual_a64_hook_and_stub\":true,\"original_predicate_preserved\":true,\"branch_reach_checked\":true}");return 0;
 }

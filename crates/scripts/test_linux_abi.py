@@ -80,19 +80,37 @@ class LinuxAbiTests(unittest.TestCase):
         with self.assertRaisesRegex(AbiError, "unknown version index"):
             audit_elf(bytes(broken))
 
+    def test_receipt_cannot_claim_a_lower_floor_than_its_own_members(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            build, selected, dest = root / "build", root / "selected", root / "dest"
+            build.mkdir()
+            (build / "libandroid_bionic.so").write_bytes(elf_bytes(rodata=b"rust-kit-0123456789abcdef"))
+            command = [sys.executable, Path(__file__).with_name("deploy-select.py"), "android_bionic"]
+            subprocess.run([*command, "--build", build, "--dest", selected], check=True, capture_output=True)
+            receipt = selected / ".deploy-select-manifest.json"
+            data = json.loads(receipt.read_text())
+            data["linux_abi"]["glibc_ceiling"] = "2.17"
+            receipt.write_text(json.dumps(data))
+            result = subprocess.run([*command, "--build", build, "--dest", dest, "--expect-manifest", receipt],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("exceeds recorded ceiling", result.stderr)
+            self.assertFalse(dest.exists())
+
     def test_deployment_rejects_abi_drift_before_changing_managed_members(self):
         script = Path(__file__).with_name("deploy-select.py")
         with tempfile.TemporaryDirectory(prefix="rudroid-linux-abi-test-") as temp:
             root = Path(temp)
             build, dest = root / "build", root / "kit"
             build.mkdir()
-            (build / "libandroid_bionic.so").write_bytes(elf_bytes("GLIBC_2.17"))
+            (build / "libandroid_bionic.so").write_bytes(elf_bytes("GLIBC_2.17", rodata=b"rust-kit-0123456789abcdef"))
             command = [sys.executable, str(script), "--build", str(build), "--dest", str(dest), "android_bionic"]
             first = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(first.returncode, 0, first.stderr)
             previous = (dest / "libandroid_bionic.so").read_bytes()
             manifest = (dest / ".deploy-select-manifest.json").read_bytes()
-            (build / "libandroid_bionic.so").write_bytes(elf_bytes("GLIBC_2.38"))
+            (build / "libandroid_bionic.so").write_bytes(elf_bytes("GLIBC_2.38", rodata=b"rust-kit-0123456789abcdef"))
             failed = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(failed.returncode, 1, failed.stderr)
             self.assertIn("GLIBC_2.38", failed.stderr)

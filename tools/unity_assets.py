@@ -254,6 +254,15 @@ def main(argv=None):
         protected_fonts = json.loads(sys.stdin.read() or '[]')
         print(json.dumps(prepare_bundle(Path(argv[1]), Path(argv[2]), argv[3], protected_fonts)))
         return
+    if argv and argv[0] == "inspect":
+        if len(argv) < 2 or argv[1] not in ("unity", "pck"):
+            raise SystemExit("usage: unity_assets.py inspect {unity|pck} [args...]")
+        kind, rest = argv[1], argv[2:]
+        if kind == "unity":
+            mod = __import__(f"{__package__}.unity_astc.audit_game_assets" if __package__ else "unity_astc.audit_game_assets", fromlist=["main"])
+        else:
+            mod = __import__(f"{__package__}.unity_astc.audit_pck" if __package__ else "unity_astc.audit_pck", fromlist=["main"])
+        raise SystemExit(mod.main(rest))
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="original game resource directory")

@@ -87,3 +87,33 @@ fn optional_peer_propagation_never_keeps_a_discard_skip_after_relinking_to_ordin
     s.linked(1, 20, &[10]);
     assert!(!s.binding(2,20,false),"peer must forward regardless of whether its driver keeps the old executable or propagates the new one");
 }
+
+#[test]
+fn program_source_tracks_compiled_stages_attrib_bindings_and_uncacheable_opt_out() {
+    let mut s = State::default();
+    s.source_with_stage(1, 10, false, Some((0x8b31, "vs-v1".into())));
+    s.compiled(1, 10);
+    s.source_with_stage(1, 11, false, Some((0x8b30, "fs-v1".into())));
+    s.compiled(1, 11);
+    s.bind_attrib_location(1, 20, 0, "in_POS".into());
+    s.bind_attrib_location(1, 20, 3, "in_POS".into());
+    s.bind_attrib_location(1, 20, 1, "in_UV".into());
+
+    // Pending re-source without compile keeps the compiled stage intact.
+    s.source_with_stage(1, 10, false, Some((0x8b31, "vs-pending".into())));
+    let src = s.program_source(1, 20, &[11, 10]).unwrap();
+    assert_eq!(src.stages.len(), 2);
+    assert_eq!(src.stages[0].source, "fs-v1");
+    assert_eq!(src.stages[1].source, "vs-v1");
+    assert_eq!(src.bindings.len(), 2);
+    assert_eq!(src.bindings[0].name, "in_POS");
+    assert_eq!(src.bindings[0].index, 3);
+
+    // Transform feedback opt-out disables caching for that program only.
+    s.mark_program_uncacheable(1, 20);
+    assert!(s.program_source(1, 20, &[10, 11]).is_none());
+
+    // glShaderBinary clears recorded source so the program is never miscached.
+    s.shader_binary(1, 10);
+    assert!(s.program_source(1, 21, &[10, 11]).is_none());
+}

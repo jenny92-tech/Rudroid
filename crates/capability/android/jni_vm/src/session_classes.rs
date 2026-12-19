@@ -283,6 +283,12 @@ impl Session {
                 id
             }
             _ => {
+                // The guest can pass opaque IDs or expired locals. Keep the VM's
+                // exception contract and diagnose the call without logging pointers.
+                if self.trace_calls.load(Ordering::Relaxed) {
+                    let reason = if object.is_null() { "null" } else { "invalid or expired" };
+                    self.log(&format!("{entry}: {reason} object reference"));
+                }
                 self.set_pending(
                     "java/lang/NullPointerException",
                     "not a live object reference",

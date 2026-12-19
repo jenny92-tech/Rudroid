@@ -340,12 +340,11 @@ for name in ['aa','EOS','UnityServicesProjectConfiguration.json']:
     // experiment at 210s; the ordinary startup cases retain their 150s cap.
     let timeout = Duration::from_secs(if evidence_label.starts_with("memory-ab/") { 210 } else { 150 });
     let started = Instant::now();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rudroid-unity-loader"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rudroid"))
         .arg(&kit)
         .arg("--config")
         .arg(&config)
         .current_dir(&game)
-        .env_remove("RUDROID_SKIP_GUEST")
         .env("SDL_AUDIODRIVER","disk")
         .env("SDL_DISKAUDIOFILE",&pcm)
         .env("RUDROID_DIAGNOSTICS", "1")

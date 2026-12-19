@@ -34,6 +34,81 @@ static DEVICES: OnceLock<Mutex<HashMap<i32, usize>>> = OnceLock::new();
 fn device_roots() -> &'static Mutex<HashMap<i32, usize>> {
     DEVICES.get_or_init(|| Mutex::new(HashMap::new()))
 }
+use rudroid_common::host_api::PadButtonsV1;
+use rudroid_common::pad::{Route, BUTTONS as PAD_NAMES};
+use std::sync::atomic::{AtomicU32, Ordering as PadOrder};
+static PRIVATE_PAD: OnceLock<bool> = OnceLock::new();
+static STICK: AtomicU32 = AtomicU32::new(0);
+static EDGES: AtomicU32 = AtomicU32::new(0);
+extern "C" fn read_stick() -> u32 {
+    STICK.load(PadOrder::Relaxed)
+}
+fn logical(index: usize) -> usize {
+    // Apply the existing launcher face button swaps once, before either adapter.
+    if index >= 4 {
+        return index;
+    }
+    let Some(policy) = POLICY.get() else {
+        return index;
+    };
+    match policy.buttons[index] {
+        96 => 0,
+        97 => 1,
+        99 => 2,
+        100 => 3,
+        _ => index,
+    }
+}
+fn coordinate(value: &str) -> Option<(f32, f32)> {
+    let (x, y) = value.split_once(',')?;
+    let point = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+    ((0.0..=1.0).contains(&point.0) && (0.0..=1.0).contains(&point.1)).then_some(point)
+}
+#[derive(Default)]
+struct TouchMap {
+    points: [Option<(f32, f32)>; 15],
+    held: Option<(u32, usize)>,
+}
+impl TouchMap {
+    fn event(
+        &mut self,
+        which: u32,
+        index: usize,
+        down: bool,
+        width: u32,
+        height: u32,
+    ) -> Option<Event> {
+        let (x, y) = self.points[logical(index)]?;
+        // The current JNI motion path owns one pointer. A second button
+        // must not release or move the first one's contact.
+        if down {
+            if self.held.is_some() {
+                return None;
+            }
+            self.held = Some((which, index));
+        } else {
+            if self.held != Some((which, index)) {
+                return None;
+            }
+            self.held = None;
+        }
+        Some(Event {
+            motion: true,
+            action: i32::from(!down),
+            a: (x * width.saturating_sub(1) as f32).round() as i32,
+            b: (y * height.saturating_sub(1) as f32).round() as i32,
+            ..Event::default()
+        })
+    }
+}
+static POINTS: OnceLock<[Option<(f32, f32)>; 15]> = OnceLock::new();
+static BUTTONS: AtomicU32 = AtomicU32::new(0);
+extern "C" fn read_buttons() -> u32 {
+    EDGES.swap(0, PadOrder::Relaxed) | BUTTONS.load(PadOrder::Relaxed)
+}
+fn private_pad() -> bool {
+    PRIVATE_PAD.get().copied().unwrap_or(false)
+}
 static INVENTORY: Mutex<Vec<(i32, String)>> = Mutex::new(Vec::new());
 static CONTROLLER_CODES: OnceLock<Option<[i32; 15]>> = OnceLock::new();
 static POLICY: OnceLock<super::input_policy::InputPolicy> = OnceLock::new();
@@ -96,6 +171,7 @@ struct Input {
     times: HashMap<i32, InputTimes>,
     quit: bool,
     controllers: ControllerState,
+    touch_map: Option<TouchMap>,
     pending: VecDeque<Event>,
     next_device: i32,
     retired: Vec<i32>,
@@ -113,13 +189,21 @@ struct Input {
 /// events before rendering: a capped drain can span renders with the same
 /// batch number, so this label alone never asserts a rendered-frame count.
 #[derive(Default)]
-struct TouchTrace { enabled: bool, emitted: u8, batch: u64 }
+struct TouchTrace {
+    enabled: bool,
+    emitted: u8,
+    batch: u64,
+}
 impl TouchTrace {
     fn empty_poll(&mut self) {
-        if self.enabled { self.batch = self.batch.saturating_add(1); }
+        if self.enabled {
+            self.batch = self.batch.saturating_add(1);
+        }
     }
     fn take(&mut self, native_touch: bool) -> Option<u64> {
-        if !self.enabled || !native_touch || self.emitted >= 2 { return None; }
+        if !self.enabled || !native_touch || self.emitted >= 2 {
+            return None;
+        }
         self.emitted += 1;
         Some(self.batch)
     }
@@ -234,6 +318,28 @@ impl ControllerState {
         let p = POLICY.get().unwrap_or(&defaults);
         (0..10).any(|index| axes & (1 << index) != 0 && p.axes[index] == Some(code))
     }
+    fn publish_buttons(&self) {
+        let physical = self.pressed.values().fold(0, |a, &b| a | b);
+        let mut bits = physical & !15;
+        for i in 0..4 {
+            if physical & (1 << i) != 0 {
+                bits |= 1 << logical(i)
+            }
+        }
+        let old = BUTTONS.swap(bits, PadOrder::Relaxed);
+        EDGES.fetch_or(bits & !old, PadOrder::Relaxed);
+    }
+    fn record_button(&mut self, which: u32, index: usize, down: bool) -> bool {
+        let mask = self.pressed.entry(which).or_default();
+        if down {
+            *mask |= 1 << index;
+        } else {
+            *mask &= !(1 << index);
+        }
+        let chord = (1 << sdl2::controller::Button::Back as usize)
+            | (1 << sdl2::controller::Button::Start as usize);
+        *mask & chord == chord && POLICY.get().is_none_or(|p| p.exit_chord)
+    }
     fn event(
         &mut self,
         which: u32,
@@ -244,15 +350,7 @@ impl ControllerState {
         let index = button as usize;
         let code = self.code(index)?;
         let before = self.held(which, code);
-        let mask = self.pressed.entry(which).or_default();
-        if down {
-            *mask |= 1 << index;
-        } else {
-            *mask &= !(1 << index);
-        }
-        let chord = (1 << sdl2::controller::Button::Back as usize)
-            | (1 << sdl2::controller::Button::Start as usize);
-        let quit = *mask & chord == chord && POLICY.get().is_none_or(|p| p.exit_chord);
+        let quit = self.record_button(which, index, down);
         let after = self.held(which, code);
         if before == after && !quit {
             return None;
@@ -456,7 +554,7 @@ pub(super) fn activate(
     let mut gamepads = Vec::new();
     let mut inventory = Vec::new();
     let mut ids = HashMap::new();
-    let controller_subsystem = if codes.is_some() {
+    let controller_subsystem = if codes.is_some() || private_pad() {
         let subsystem = sdl.game_controller()?;
         for index in 0..subsystem.num_joysticks()? {
             if gamepads.len() >= 8 {
@@ -472,6 +570,10 @@ pub(super) fn activate(
                 pad.instance_id(),
                 pad.name()
             );
+            if private_pad() {
+                gamepads.push(pad);
+                continue;
+            }
             ids.insert(pad.instance_id(), id);
             inventory.push((id, pad.name()));
             gamepads.push(pad);
@@ -532,6 +634,10 @@ pub(super) fn activate(
             render,
             times: HashMap::new(),
             quit: false,
+            touch_map: POINTS.get().map(|p| TouchMap {
+                points: *p,
+                held: None,
+            }),
             controllers: ControllerState::new(ids, codes.unwrap_or(DEFAULT_CONTROLLER_CODES)),
             pending: VecDeque::new(),
             next_device,
@@ -554,6 +660,9 @@ pub(super) fn activate(
     Ok(())
 }
 pub(super) fn deactivate() {
+    BUTTONS.store(0, PadOrder::Relaxed);
+    EDGES.store(0, PadOrder::Relaxed);
+    STICK.store(0, PadOrder::Relaxed);
     ACTIVE.store(false, Ordering::Release);
     INPUT.with(|input| {
         input.borrow_mut().take();
@@ -654,6 +763,31 @@ extern "C" fn poll(env: JniEnv, _class: JObject) -> JObject {
                     }
                     S::ControllerButtonDown { which, button, .. }
                     | S::ControllerButtonUp { which, button, .. } => {
+                        if private_pad() {
+                            if (button as usize) < 15 {
+                                input.quit |= input.controllers.record_button(
+                                    which,
+                                    button as usize,
+                                    matches!(native, S::ControllerButtonDown { .. }),
+                                );
+                                if let Some(map) = &mut input.touch_map {
+                                    event = map.event(
+                                        which,
+                                        button as usize,
+                                        matches!(native, S::ControllerButtonDown { .. }),
+                                        input.width,
+                                        input.height,
+                                    );
+                                    if event.is_some() {
+                                        native_touch = true;
+                                        break;
+                                    }
+                                } else {
+                                    input.controllers.publish_buttons();
+                                }
+                            }
+                            continue;
+                        }
                         let event = input
                             .controllers
                             .event(
@@ -675,6 +809,24 @@ extern "C" fn poll(env: JniEnv, _class: JObject) -> JObject {
                     S::ControllerAxisMotion {
                         which, axis, value, ..
                     } => {
+                        if private_pad() {
+                            let shift = match axis {
+                                sdl2::controller::Axis::LeftX => 0,
+                                sdl2::controller::Axis::LeftY => 16,
+                                _ => continue,
+                            };
+                            let old = STICK.load(PadOrder::Relaxed);
+                            let value = if value.unsigned_abs() < 6000 {
+                                0
+                            } else {
+                                value
+                            };
+                            STICK.store(
+                                (old & !(65535 << shift)) | ((value as u16 as u32) << shift),
+                                PadOrder::Relaxed,
+                            );
+                            continue;
+                        }
                         input
                             .pending
                             .extend(input.controllers.axis(which, axis, value));
@@ -686,7 +838,15 @@ extern "C" fn poll(env: JniEnv, _class: JObject) -> JObject {
                                 if subsystem.is_game_controller(which) {
                                     if let Ok(pad) = subsystem.open(which) {
                                         let instance = pad.instance_id();
-                                        if !input.controllers.ids.contains_key(&instance) {
+                                        if private_pad() {
+                                            if !input
+                                                ._gamepads
+                                                .iter()
+                                                .any(|p| p.instance_id() == instance)
+                                            {
+                                                input._gamepads.push(pad);
+                                            }
+                                        } else if !input.controllers.ids.contains_key(&instance) {
                                             if let Some(next) = input.next_device.checked_add(1) {
                                                 let id = input.next_device;
                                                 input.next_device = next;
@@ -704,6 +864,24 @@ extern "C" fn poll(env: JniEnv, _class: JObject) -> JObject {
                         None
                     }
                     S::ControllerDeviceRemoved { which, .. } => {
+                        if private_pad() {
+                            STICK.store(0, PadOrder::Relaxed);
+                            if let Some(map) = &mut input.touch_map {
+                                if let Some((owner, index)) = map.held {
+                                    if owner == which {
+                                        input.pending.extend(map.event(
+                                            which,
+                                            index,
+                                            false,
+                                            input.width,
+                                            input.height,
+                                        ));
+                                    }
+                                }
+                            }
+                            input.controllers.pressed.remove(&which);
+                            input.controllers.publish_buttons();
+                        }
                         let id = input.controllers.ids.get(&which).copied();
                         input.pending.extend(input.controllers.remove(which));
                         input._gamepads.retain(|pad| pad.instance_id() != which);
@@ -809,7 +987,7 @@ extern "C" fn poll(env: JniEnv, _class: JObject) -> JObject {
                             gamepad: false,
                             ..Event::default()
                         })
-                    },
+                    }
                     _ => None,
                 };
                 if event.is_some() {
@@ -835,7 +1013,12 @@ extern "C" fn poll(env: JniEnv, _class: JObject) -> JObject {
                 touch: 0,
             })
             .stamp(&mut event, timestamp_ms);
-        Some((event, timestamp_ms, down, input.touch_trace.take(native_touch)))
+        Some((
+            event,
+            timestamp_ms,
+            down,
+            input.touch_trace.take(native_touch),
+        ))
     });
     let notices = INPUT.with(|input| {
         input
@@ -981,7 +1164,8 @@ extern "C" fn device(env: JniEnv, _class: JObject, id: i32) -> JObject {
             },
         );
         env.set_boolean_field(
-            object, bindings.device_fields[3] as JObject,
+            object,
+            bindings.device_fields[3] as JObject,
             u8::from(id != 0 && POLICY.get().is_none_or(|policy| policy.hats)),
         );
         let defaults = super::input_policy::InputPolicy::default();
@@ -1062,9 +1246,26 @@ pub(super) fn register(api: &HostApiV0) -> i32 {
             return -1;
         }
     };
-    let codes = api
-        .config_bool(c"input.controller", true)
-        .then_some(policy.buttons);
+    let route = Route::read(api);
+    let codes = (route == Route::Native).then_some(policy.buttons);
+    PRIVATE_PAD.get_or_init(|| match route {
+        Route::Touch => {
+            let points = PAD_NAMES.map(|name| {
+                let key = std::ffi::CString::new(format!("input.touch.mapping.{name}")).ok()?;
+                coordinate(&api.config_string(&key, 64)?)
+            });
+            if !points.iter().any(Option::is_some) {
+                rudroid_common::error!("[SDL] touch mode needs input.touch.mapping coordinates");
+                return false;
+            }
+            POINTS.set(points).is_ok()
+        }
+        Route::Tck => api.register_service_typed(&PadButtonsV1 {
+            read: read_buttons,
+            left_stick: read_stick,
+        }),
+        _ => false,
+    });
     let _ = POLICY.set(policy);
     CONTROLLER_CODES.get_or_init(|| codes);
     let factory = env.find_class(c"org/rudroid/runtime/InputEvents");
@@ -1178,3 +1379,24 @@ pub(super) fn register(api: &HostApiV0) -> i32 {
 #[cfg(test)]
 #[path = "../tests/unit/jni_input.rs"]
 mod tests;
+
+#[cfg(test)]
+mod touch_mapping_tests {
+    use super::*;
+    #[test]
+    fn normalized_points_follow_output_and_release_only_their_own_contact() {
+        assert_eq!(coordinate("0.5, 1"), Some((0.5, 1.0)));
+        for invalid in ["", "NaN,0", "1.01,0", "-1,0", "1,2,3"] {
+            assert_eq!(coordinate(invalid), None);
+        }
+        let mut map = TouchMap::default();
+        map.points[9] = coordinate("0.5,1");
+        map.points[10] = coordinate("1,0");
+        let down = map.event(2, 9, true, 640, 480).unwrap();
+        assert_eq!((down.action, down.a, down.b), (0, 320, 479));
+        assert!(map.event(2, 10, true, 640, 480).is_none());
+        assert!(map.event(3, 9, false, 640, 480).is_none());
+        assert_eq!(map.event(2, 9, false, 640, 480).unwrap().action, 1);
+        assert_eq!(map.event(2, 10, true, 1280, 720).unwrap().a, 1279);
+    }
+}

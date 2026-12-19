@@ -53,6 +53,9 @@ Third-party exceptions
 - Optional WSI, Vulkan-Headers and Wayland protocol sources carry their own
   licenses and source receipt in vulkan-wsi/. The linked first-party Rust
   allocator uses Rudroid's root LICENSE; upstream components keep their terms.
+- crates/capability/unity/plugin_lua/vendor/lua-5.4.7/ vendors the sandboxed
+  core subset of Lua 5.4.7 (MIT License, SHA-256 9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30).
+  Its MIT notice is preserved beside the sources and in THIRD-PARTY-NOTICES.
 - Host libraries, games/assets and companion launchers have separate licenses.
 
 Earlier versions

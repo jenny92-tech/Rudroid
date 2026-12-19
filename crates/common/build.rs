@@ -8,15 +8,14 @@
 //! `Cargo.lock` (dependency versions), the target triple, the codegen-affecting
 //! build parameters cargo exposes here (`PROFILE`, `OPT_LEVEL`, `DEBUG`,
 //! `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_PROFILE_RELEASE_LTO`) and the enabled feature surface
-//! (`CARGO_FEATURE_*` plus `RUDROID_KIT_FEATURES` from `build-kit.sh`).
+//! (`CARGO_FEATURE_*` plus `RUDROID_KIT_FEATURES` from `docker-rust.sh`).
 //! Every capability cdylib links `rudroid-common`, so every descriptor in a
 //! build carries the same id — kits are same-build only, and the loader
 //! refuses members whose id differs.
 //!
 //! `RUDROID_RUNTIME_BUILD_ID` stays supported as an explicit CI/release kit
 //! name: it is kept as a `-ci-<name>` suffix on the content hash, so "same id"
-//! implies "same content" by construction. `crates/scripts/kit-manifest.py`
-//! records and verifies the per-member ids of a distribution. No timestamps,
+//! implies "same content" by construction. No timestamps,
 //! no git metadata, no absolute paths feed the hash: identical inputs build
 //! identical ids anywhere, so a rebuilt kit stays internally consistent.
 
@@ -67,12 +66,6 @@ fn main() {
     let debug = env::var("DEBUG").unwrap_or_default();
     let rustflags = env::var("RUSTFLAGS").unwrap_or_default();
     let cargo_encoded_rustflags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
-    println!("cargo:rustc-check-cfg=cfg(rudroid_pgo_training)");
-    if cargo_encoded_rustflags.contains("profile-generate=") {
-        // Internal to common, whose selected export macro reaches every DSO.
-        // Keep the Cargo feature graph identical in training and feedback builds.
-        println!("cargo:rustc-cfg=rudroid_pgo_training");
-    }
     let release_lto = env::var("CARGO_PROFILE_RELEASE_LTO").unwrap_or_default();
     let kit_features = env::var("RUDROID_KIT_FEATURES").unwrap_or_default();
     let mut features: Vec<String> = env::vars()

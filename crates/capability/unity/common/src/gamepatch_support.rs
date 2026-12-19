@@ -9,6 +9,19 @@
 
 use rudroid_common::arm64_detour::{HookFn, InstalledDetour, Original};
 
+// Refuse unknown instruction sequences: managed signatures alone cannot verify side effects.
+pub fn method_fingerprint<const N: usize>(entry: usize) -> Option<u64> {
+    use std::{fs::File, os::unix::fs::FileExt};
+    let mut bytes = [0; N];
+    File::open("/proc/self/mem")
+        .ok()?
+        .read_exact_at(&mut bytes, entry as u64)
+        .ok()?;
+    Some(bytes.iter().fold(0xcbf29ce484222325u64, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    }))
+}
+
 /// Install and publish a typed original, converting failure into a report.
 ///
 /// # Safety
@@ -119,5 +132,39 @@ impl ReentryGuard {
 impl Drop for ReentryGuard {
     fn drop(&mut self) {
         let _ = self.flag.try_with(|value| value.set(false));
+    }
+}
+
+/// First-thread owner gate shared by Unity player-thread callbacks
+/// (`UnityFrame` / `UnityMaintenance` / `UnityStopping`).
+pub struct OwnerThread {
+    owner: std::sync::Mutex<Option<std::thread::ThreadId>>,
+}
+
+impl OwnerThread {
+    pub const fn new() -> Self {
+        Self {
+            owner: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Pin ownership to the calling thread if unclaimed; return `true` iff the
+    /// calling thread is the owner.
+    pub fn claim_or_match(&self) -> bool {
+        let current = std::thread::current().id();
+        let mut owner = self.owner.lock().unwrap_or_else(|p| p.into_inner());
+        match *owner {
+            Some(id) => id == current,
+            None => {
+                *owner = Some(current);
+                true
+            }
+        }
+    }
+
+    pub fn lock(
+        &self,
+    ) -> std::sync::LockResult<std::sync::MutexGuard<'_, Option<std::thread::ThreadId>>> {
+        self.owner.lock()
     }
 }

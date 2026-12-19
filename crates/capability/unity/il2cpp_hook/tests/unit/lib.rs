@@ -367,16 +367,61 @@ extra_probe = "Sym_Extra"
 }
 
 #[test]
-fn patch_cap_matches_reference_eight() {
+fn patch_cap_matches_max_patches() {
     let mut text = String::new();
-    for _ in 0..10 {
+    for _ in 0..(MAX_PATCHES + 2) {
         text.push_str(
             "[[il2cpp_patch]]\nclass = \"C\"\nmethod = \"M\"\nfield = 3\nmult = 0.5\n",
         );
     }
     let registry = HookRegistry::from_config(&HostConfig::parse(&text).unwrap());
     assert_eq!(registry.patches().len(), MAX_PATCHES);
-    assert_eq!(registry.configured_patches(), 10);
+    assert_eq!(registry.configured_patches(), MAX_PATCHES + 2);
+}
+
+#[test]
+fn temp_override_and_string_fallback_rules_parse_by_field_name() {
+    let config = HostConfig::parse(
+        r#"
+[[il2cpp_patch]]
+namespace = "UnityStandardAssets.ImageEffects"
+class = "BloomOptimized"
+method = "OnRenderImage"
+argc = 2
+arg = -1
+mode = "temp_override"
+field_name = "blurIterations"
+expected = 2
+value = 1
+restore_after_call = true
+
+[[il2cpp_patch]]
+assembly = "UnityEngine.CoreModule"
+namespace = "UnityEngine"
+class = "Shader"
+method = "Find"
+argc = 1
+arg = 0
+mode = "string_fallback"
+match_string = "Hidden/Internal-Colored"
+fallback_string = "Sprites/Default"
+"#,
+    )
+    .unwrap();
+    let registry = HookRegistry::from_config(&config);
+    assert_eq!(registry.patches().len(), 2);
+    let p0 = &registry.patches()[0];
+    assert_eq!(p0.mode, PatchMode::TempOverride);
+    assert_eq!(p0.field_name.as_deref(), Some("blurIterations"));
+    assert_eq!(p0.expected, Some(2.0));
+    assert_eq!(p0.value, 1.0);
+    assert!(p0.restore_after_call);
+    assert_eq!(p0.field_type, "auto");
+
+    let p1 = &registry.patches()[1];
+    assert_eq!(p1.mode, PatchMode::StringFallback);
+    assert_eq!(p1.match_string.as_deref(), Some("Hidden/Internal-Colored"));
+    assert_eq!(p1.fallback_string.as_deref(), Some("Sprites/Default"));
 }
 
 #[test]

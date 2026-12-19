@@ -24,6 +24,76 @@ class AbiError(ValueError):
     pass
 
 
+def is_aarch64_elf_header(
+    data: bytes,
+    *,
+    require_version: bool = True,
+    allowed_types: tuple[int, ...] | None = None,
+) -> bool:
+    """Validate the leading 20 bytes of a little-endian ELF64 AArch64 binary."""
+    if len(data) < 20:
+        return False
+    magic = b"\x7fELF\x02\x01\x01" if require_version else b"\x7fELF\x02\x01"
+    if not data.startswith(magic):
+        return False
+    e_type, e_machine = struct.unpack_from("<HH", data, 16)
+    if e_machine != 183:
+        return False
+    if allowed_types is not None and e_type not in allowed_types:
+        return False
+    return True
+
+
+def elf_dynsym_exports(data: bytes) -> set[str]:
+    """Return defined non-local symbol names in every SHT_DYNSYM section (ELF32/ELF64).
+    A truncated or malformed table yields the names decoded so far."""
+    names: set[str] = set()
+    if len(data) <= 5 or data[:4] != b"\x7fELF":
+        return names
+    wide = data[4] == 2
+    order = "<" if data[5] == 1 else ">"
+    try:
+        if wide:
+            shoff, = struct.unpack_from(order + "Q", data, 0x28)
+            shentsize, shnum = struct.unpack_from(order + "HH", data, 0x3A)
+            section = order + "IIQQQQIIQQ"
+            symbol, sym_size = order + "IBBHQQ", 24
+        else:
+            shoff, = struct.unpack_from(order + "I", data, 0x20)
+            shentsize, shnum = struct.unpack_from(order + "HH", data, 0x2E)
+            section = order + "IIIIIIIIII"
+            symbol, sym_size = order + "IIIBBH", 16
+        sections = [
+            struct.unpack_from(section, data, shoff + index * shentsize)
+            for index in range(shnum)
+        ]
+    except struct.error:
+        return names
+    for header in sections:
+        sh_type, sh_offset, sh_size, sh_link = header[1], header[4], header[5], header[6]
+        if sh_type != 11 or sh_link >= len(sections):  # SHT_DYNSYM
+            continue
+        if sections[sh_link][1] != 3:  # SHT_STRTAB
+            continue
+        str_offset, str_size = sections[sh_link][4], sections[sh_link][5]
+        strtab = data[str_offset:str_offset + str_size]
+        for offset in range(sh_offset, sh_offset + sh_size - sym_size + 1, sym_size):
+            try:
+                fields = struct.unpack_from(symbol, data, offset)
+            except struct.error:
+                break
+            st_name = fields[0]
+            st_info = fields[1] if wide else fields[3]
+            st_shndx = fields[3] if wide else fields[5]
+            if st_shndx == 0 or (st_info >> 4) == 0 or st_name >= len(strtab):
+                continue
+            end = strtab.find(b"\0", st_name)
+            if end < 0:
+                continue
+            names.add(strtab[st_name:end].decode("utf-8", "replace"))
+    return names
+
+
 def version_tuple(version: str) -> tuple[int, ...]:
     if not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", version):
         raise AbiError(f"invalid glibc version: {version!r}")
@@ -230,7 +300,7 @@ def main() -> int:
                 if candidate.is_file() and (
                     candidate.suffix == ".so"
                     or candidate.name
-                    in ("rudroid-unity-loader", "rudroid-loader", "unityloader")
+                    in ("rudroid", "rudroid-loader", "unityloader")
                 ):
                     dir_paths.append(candidate)
             for subname in ("plugins", "gamepatchs"):

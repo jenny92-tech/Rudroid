@@ -14,7 +14,7 @@ use std::process::Command;
 
 use rudroid_test_support::cargo::{build_fixture, build_loader_fixture, ensure_workspace_cdylib};
 
-const BIN: &str = env!("CARGO_BIN_EXE_rudroid-unity-loader");
+const BIN: &str = env!("CARGO_BIN_EXE_rudroid");
 
 /// Build the android_base-kind probe fixture the kit topology needs.
 fn build_android_base_probe() -> PathBuf {
@@ -119,7 +119,7 @@ fn legacy_patch_config_reaches_hook_providers_through_cli() {
         .arg("--config")
         .arg(&config_path)
         .output()
-        .expect("spawn rudroid-unity-loader");
+        .expect("spawn rudroid");
     let status = output.status;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();

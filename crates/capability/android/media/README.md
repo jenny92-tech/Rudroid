@@ -41,7 +41,7 @@ python3 crates/scripts/linux_abi.py --dir crates/capability/android/media/protot
 
 ## 部署
 
-Launcher Pack 的 stage_rudroid_runtime.py 可选参数 `--media DIR --media-lock FILE` 接收三个库的目录和外部核定的 JSON 对象，键为 plugin.so、libmediandk.so、decoder.so，值为各文件的小写 SHA-256。部署到 unityloader 旁的 media/，与 rudroid.runtime/ 分开。插件仅在普通游戏子进程启用，独立 Weston 启动器未接入。RUDROID_MEDIA=0 可关闭加载。恢复原始行为还应使用原始 Player。
+Launcher Pack 的 stage_rudroid_runtime.py 可选参数 `--media DIR --media-lock FILE` 接收三个库的目录和外部核定的 JSON 对象，键为 plugin.so、libmediandk.so、decoder.so，值为各文件的小写 SHA-256。部署到 rudroid 旁的 media/，与 rudroid.runtime/ 分开。插件仅在普通游戏子进程启用，独立 Weston 启动器未接入。RUDROID_MEDIA=0 可关闭加载。恢复原始行为还应使用原始 Player。
 
 ## Unity 适配与回归
 

@@ -13,9 +13,15 @@ import tempfile
 import zipfile
 
 if __package__.startswith("tools."):
+    from .. import convert_journal, convert_recipe
     from ..unity_assets import _inventory, _publish_directory
 else:
+    import convert_journal
+    import convert_recipe
     from unity_assets import _inventory, _publish_directory
+
+# Keep in lockstep with tools/unity_port.py REVISION (pinned PortMaster-Unity).
+UPSTREAM_REVISION = "7f617e282953f8981ca4a38537277a8a9983ff90"
 
 
 def parse_args(argv):
@@ -29,7 +35,7 @@ def parse_args(argv):
     parser.add_argument("--name", required=True, help="game name used for the output directory and APK")
     parser.add_argument("--package", required=True, help="Android package identifier")
     parser.add_argument("--out", type=Path, required=True, help="new destination directory")
-    parser.add_argument("--config", type=Path, required=True, help="upstream convert JSON recipe")
+    parser.add_argument("--config", type=Path, required=True, help="convert.toml or upstream convert.json")
     parser.add_argument("--steps", help="comma-separated upstream convert steps")
     parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="SECTION.KEY=VALUE")
     parser.add_argument("--managed-file", type=Path, action="append", default=[], metavar="DLL")
@@ -162,7 +168,9 @@ def prepare(args, upstream_source, run):
     ):
         raise ValueError(f"Expected complete, unpacked desktop Mono data: {source}")
     if not config.is_file():
-        raise ValueError(f"Expected a convert JSON recipe file: {config}")
+        raise ValueError(f"Expected a convert recipe (.toml or .json): {config}")
+    if config.suffix.casefold() not in {".json", ".toml"}:
+        raise ValueError(f"Expected a convert recipe (.toml or .json): {config}")
     if any(not file.is_file() or original.suffix != ".dll" for original, file in zip(args.managed_file, managed)):
         raise ValueError("--managed-file requires an existing .dll file")
     if len({file.name.casefold() for file in args.managed_file}) != len(managed):
@@ -196,14 +204,32 @@ def prepare(args, upstream_source, run):
             if info.is_file():
                 shutil.copyfile(info, data.parent / info.name)
 
-        conversion = ["convert", str(data), "--config", str(config)]
+        recipe = convert_recipe.materialize(config, work / "convert.json")
+        params = convert_recipe.params_hash(
+            recipe["recipe_hash"], steps=args.steps, overrides=args.overrides,
+        )
+        convert_journal.begin(
+            data,
+            recipe_hash=recipe["recipe_hash"],
+            tool={
+                "upstream_revision": UPSTREAM_REVISION,
+                "tool_id": f"pmunity:{UPSTREAM_REVISION}",
+                "entry": "unity_port.prepare",
+            },
+            source_root=source,
+            params_hash=params,
+        )
+        convert_journal.record_task(data, "convert", status="running")
+        conversion = ["convert", str(data), "--config", str(recipe["path"])]
         if args.steps is not None:
             conversion.extend(("--steps", args.steps))
         for override in args.overrides:
             conversion.extend(("--set", override))
         status = run(conversion)
         if status:
+            convert_journal.record_task(data, "convert", status="failed")
             return status
+        convert_journal.record_task(data, "convert", status="complete")
 
         stage = work / "package"
         packaging = [
@@ -223,11 +249,15 @@ def prepare(args, upstream_source, run):
                 packaging.extend(("--managed-file", str(override)))
         status = run(packaging)
         if status:
+            convert_journal.record_task(data, "android-data", status="failed")
             return status
+        convert_journal.record_task(data, "android-data", status="complete")
         try:
             _validate_package(stage, output, args, overrides)
         except (FileNotFoundError, KeyError, TypeError, AttributeError, zipfile.BadZipFile) as exc:
             raise ValueError(f"Upstream android-data did not produce a complete package: {exc}") from exc
+        convert_journal.mark_complete(data)
+        # Journal stays on the converted work tree only; published android-data is the player input.
         _publish_directory(stage, output)
     print(f"Prepared ARM64 Mono Android data: {output}")
     return 0

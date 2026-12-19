@@ -16,7 +16,7 @@ pub mod guest;
 pub mod host_api;
 pub mod host_platform;
 mod platform_sdl;
-pub use platform_sdl::{graphics_feature_tokens, probe_vulkan};
+pub use platform_sdl::{graphics_feature_tokens, probe_vulkan, run_shader_cache};
 pub mod phases;
 pub mod runtime;
 mod resources;
@@ -41,33 +41,9 @@ pub use guest::GuestPlan;
 /// Unity may have retired allocator-owned globals in nativeDone; running
 /// its process finalizers again through host atexit can dereference retired data.
 /// This is an explicit CLI process boundary, never a library teardown substitute.
-/// Training builds first write host LLVM counters for each validated image;
-/// a write failure exits nonzero. Failed runs retain their nonzero status and
-/// do not contribute training profiles. Production has no collector/export. Flush
-/// Rust diagnostics before exit; kernel process exit reclaims pinned mappings.
-pub fn terminate_completed_guest(capabilities: &[LoadedCapability], mut status: i32) -> ! {
+/// Flush Rust diagnostics before exit; kernel process exit reclaims pinned mappings.
+pub fn terminate_completed_guest(_capabilities: &[LoadedCapability], status: i32) -> ! {
     use std::io::Write;
-    if status == 0 && rudroid_common::pgo::TRAINING {
-        for capability in capabilities {
-            // SAFETY: these handles are process-pinned, validated same-kit
-            // members. Only the training kit exports this no-argument C ABI;
-            // it writes that image's LLVM counters and never calls the guest.
-            let result = unsafe {
-                capability.library().get::<unsafe extern "C" fn() -> i32>(
-                    rudroid_common::pgo::FLUSH_SYMBOL.as_bytes(),
-                ).map(|flush| flush())
-            };
-            if !matches!(result, Ok(0)) {
-                rudroid_common::error!("[PGO] {} profile write failed: {result:?}", capability.descriptor.id);
-                status = 1;
-            }
-        }
-        if let Err(error) = rudroid_common::pgo::flush() {
-            rudroid_common::error!("[PGO] loader profile write failed: {error}");
-            status = 1;
-        }
-        eprintln!("[PGO] collected {} capability images plus loader; status={status}", capabilities.len());
-    }
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     #[cfg(unix)] {
@@ -207,7 +183,7 @@ impl std::fmt::Display for LoaderError {
                 f,
                 "capability {} exports test-only symbol `{symbol}`: it was built by \
                  `cargo test` with test features; rebuild the kit with \
-                 `cargo build --workspace` (scripts/build-kit.sh) before deploying",
+                 `cargo build --workspace` (docker-rust.sh build) before deploying",
                 path.display()
             ),
             LoaderError::BuildIdMismatch { path, kit, found } => write!(
@@ -277,16 +253,13 @@ impl From<SelectionError> for LoaderError {
     }
 }
 
-/// Exports that only test-feature builds carry. A `cargo test` run unifies
-/// dev-dependency features (`android_elf_load/test-fixtures`) into the
-/// shared target's cdylibs without changing the kit id, so the loader — and
-/// `scripts/kit_markers.py` for deploy-select/kit-manifest — refuse members
-/// exporting any of these. `rudroid_test_build_marker` is the generic
-/// marker test features should export. The PGO training collector is likewise
-/// non-production; only the generated training loader accepts it after the
-/// same-kit check. Keep both lists identical.
-pub const TEST_BUILD_MARKERS: [&str; 6] =
-    ["rudroid_test_build_marker", "rudroid_elf_image_chain_reset", "rudroid_pgo_training_flush", "rudroid_debug_build_marker",
+/// Exports that only non-production builds carry. A `cargo test` run unifies
+/// dev-dependency features (`android_elf_load/test-fixtures`) into a target's
+/// cdylibs without changing the kit id, so the loader — and
+/// `scripts/kit_markers.py` for deploy-select — refuse members exporting any
+/// of these. Keep both lists identical.
+pub const TEST_BUILD_MARKERS: [&str; 5] =
+    ["rudroid_test_build_marker", "rudroid_elf_image_chain_reset", "rudroid_debug_build_marker",
      "rudroid_sdl_diag_probes_marker", "rudroid_unity_diag_probes_marker"];
 
 /// Read the C descriptor via `rudroid_plugin_descriptor`.
@@ -350,9 +323,6 @@ unsafe fn read_descriptor(library: &Library, path: &Path) -> Result<DescriptorIn
         if matches!(symbol, "rudroid_sdl_diag_probes_marker" | "rudroid_unity_diag_probes_marker")
             && rudroid_common::logging::diagnostics_enabled() { continue; }
         if symbol == "rudroid_debug_build_marker" && !rudroid_common::logging::PRODUCTION { continue; }
-        if rudroid_common::pgo::TRAINING && symbol == rudroid_common::pgo::FLUSH_SYMBOL {
-            continue;
-        }
         if let Ok(marker) = library.get::<*const std::ffi::c_void>(symbol.as_bytes()) {
             // SAFETY: library and dependencies stay pinned through inspection.
             if rudroid_common::mapped_library::defines(path, *marker) {

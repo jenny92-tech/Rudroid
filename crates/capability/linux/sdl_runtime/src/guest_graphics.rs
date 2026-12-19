@@ -37,6 +37,14 @@ mod geometry_census;
 pub(super) mod geometry_alias;
 
 type Handle = *mut c_void;
+
+#[cfg(target_arch = "aarch64")]
+extern "C" {
+    fn portkit_gles_init(resolve: unsafe extern "C" fn(*const c_char) -> Handle) -> i32;
+    fn portkit_gles_has_overlay() -> i32;
+    fn portkit_keyboard_ready(ready:i32);
+    fn portkit_gles_draw(width: u32, height: u32, frame: u64, default_state: i32);
+}
 type Bool = u32;
 const TRUE: Bool = 1;
 const FALSE: Bool = 0;
@@ -200,6 +208,8 @@ pub(crate) struct Graphics {
     #[cfg(feature = "diag-probes")]
     capture: Option<FrameCapture>,
     capture_errors: Mutex<HashMap<usize,VecDeque<u32>>>,
+    #[cfg(target_arch = "aarch64")]
+    perf_overlay: bool,
     swaps: AtomicU64,
     diagnostic_records: AtomicU8,
 }
@@ -377,11 +387,20 @@ impl Graphics {
             #[cfg(feature = "diag-probes")]
             capture: FrameCapture::from_environment(),
             capture_errors: Mutex::new(HashMap::new()),
+            // SAFETY: initialization owns the sole live primary context and
+            // SDL resolves native GL functions for its lifetime.
+            #[cfg(target_arch = "aarch64")]
+            perf_overlay: unsafe { portkit_gles_init(sdl2::sys::SDL_GL_GetProcAddress) != 0 },
             swaps: AtomicU64::new(0),
             diagnostic_records: AtomicU8::new(0),
         });
         // SAFETY: creating thread, primary context current, driver and window live.
         unsafe { capture_gles_extensions(&graphics) }?;
+        if super::shader_cache::active() {
+            // SAFETY: creating thread, primary context current, native queries read-only.
+            let fingerprint = unsafe { capture_driver_fingerprint(&graphics) };
+            super::shader_cache::activate(fingerprint);
+        }
         // Hand the primary context to whichever guest render thread binds it.
         // SAFETY: releasing the creating thread's current context is always valid.
         if unsafe { sdl2::sys::SDL_GL_MakeCurrent(std::ptr::null_mut(), std::ptr::null_mut()) } != 0
@@ -406,6 +425,11 @@ impl Graphics {
     /// Arc keeps this Rust state live, not the SDL-owned native resources.
     pub(crate) unsafe fn shutdown(&self) {
         if !self.live.swap(false, Ordering::AcqRel) {return;}
+        #[cfg(target_arch="aarch64")]
+        if self.perf_overlay {
+            // SAFETY: the renderer serializes readiness with pending snapshots.
+            unsafe {portkit_keyboard_ready(0)};
+        }
         let mut slot = ACTIVE.lock().unwrap_or_else(|p| p.into_inner());
         if std::ptr::eq(slot.as_ptr(), self) {
             *slot = Weak::new();
@@ -436,6 +460,7 @@ impl Graphics {
             }
             for context in resources.retired_contexts {shader_gl::forget_context(context);}
             shader_gl::forget_context(self.context);
+            super::shader_cache::shutdown();
             texture_gl::report();
             for surface in resources.surfaces {
                 (self.driver.destroy_surface)(self.display as Handle, surface as Handle);
@@ -662,6 +687,52 @@ unsafe fn capture_gles_extensions(g: &Graphics) -> Result<(), String> {
         }
         super::gles_policy::initialize_extensions(&native)
     }
+}
+/// # Safety
+/// The creating thread owns a current live GLES context for this graphics session.
+unsafe fn capture_driver_fingerprint(g: &Graphics) -> super::shader_cache::DriverFingerprint {
+    let mut vendor = String::new();
+    let mut renderer = String::new();
+    let mut version = String::new();
+    let mut glsl = String::new();
+    let mut formats = Vec::new();
+    // SAFETY: pinned native GLES queries while primary context is current.
+    unsafe {
+        let str_addr = g.native_address(c"glGetString");
+        if str_addr != 0 {
+            let get_str: unsafe extern "C" fn(u32) -> *const u8 = std::mem::transmute(str_addr);
+            for (name, slot) in [
+                (0x1f00u32, &mut vendor),
+                (0x1f01u32, &mut renderer),
+                (0x1f02u32, &mut version),
+                (0x8b8cu32, &mut glsl),
+            ] {
+                let p = get_str(name);
+                if !p.is_null() {
+                    *slot = CStr::from_ptr(p.cast()).to_string_lossy().into_owned();
+                }
+            }
+        }
+        let int_addr = g.native_address(c"glGetIntegerv");
+        if int_addr != 0 {
+            let get_int: unsafe extern "C" fn(u32, *mut i32) = std::mem::transmute(int_addr);
+            let mut count = 0i32;
+            get_int(0x87fe, &mut count);
+            if (1..=64).contains(&count) {
+                let mut raw = vec![0i32; count as usize];
+                get_int(0x87ff, raw.as_mut_ptr());
+                formats = raw.into_iter().map(|v| v as u32).collect();
+            }
+        }
+    }
+    super::shader_cache::DriverFingerprint::new(
+        vendor,
+        renderer,
+        version,
+        glsl,
+        formats,
+        super::shader_policy::policy(),
+    )
 }
 /// # Safety
 /// Caller obeys GLES current-context rules; returned strings are process-pinned.
@@ -1150,6 +1221,13 @@ unsafe extern "C" fn swap(display: Handle, surface: Handle) -> Bool {
             if sdl2::sys::SDL_GL_GetCurrentWindow() as usize!=g.window {
                 fail(BAD_CURRENT_SURFACE, FALSE)
             } else {
+                // The primary context serializes the cache. Draw after the
+                // scale pass, never on a guest pbuffer or a worker context.
+                #[cfg(target_arch = "aarch64")]
+                if g.perf_overlay && g.primary_current() && portkit_gles_has_overlay()!=0 {
+                    portkit_gles_draw(g.dimensions.output_width as u32,
+                        g.dimensions.output_height as u32, g.swaps.load(Ordering::Relaxed), 0);
+                }
                 #[cfg(feature = "diag-probes")]
                 if let Some(trace) = &g.interval_trace {
                     if g.primary_current() {

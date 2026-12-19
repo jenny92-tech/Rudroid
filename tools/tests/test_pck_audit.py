@@ -8,7 +8,7 @@ import struct
 import tempfile
 import unittest
 
-from tools.audit_pck import audit, directory
+from tools.unity_astc.audit_pck import audit, directory
 
 
 class PckAuditTest(unittest.TestCase):

@@ -279,6 +279,26 @@ int main(int argc,char **argv) {
     CHECK(memory_svc(0x05,(uintptr_t)destination,(uintptr_t)source,page));
     memset(destination,0x91,2*page);
     CHECK(!memory_svc(0x05,(uintptr_t)destination,(uintptr_t)source,2*page));filled(source,2*page,0x91);
+#ifdef DM_LINUX_SPARSE_STACK_COPY
+    /* The neighbouring live stack and the borrowed source must never be
+     * discarded. A failed reclaim leaves stale bytes at the next MapMemory. */
+    unsigned char pages[2]={1,1};
+    CHECK(!mincore(destination,2*page,pages)&&!(pages[0]&1)&&!(pages[1]&1));
+    CHECK(!memory_svc(0x04,(uintptr_t)(destination+2*page),(uintptr_t)(source+2*page),page));
+    memset(source,0,2*page);source[2*page-1]=0x37;
+    CHECK(!memory_svc(0x04,(uintptr_t)destination,(uintptr_t)source,2*page));
+    filled(destination,2*page-1,0);CHECK(destination[2*page-1]==0x37);
+    destination[1]=0x45;destination[2*page-1]=0;
+    fail_madvise_once=1;
+    CHECK(!memory_svc(0x05,(uintptr_t)destination,(uintptr_t)source,2*page));
+    CHECK(!fail_madvise_once&&source[1]==0x45&&source[2*page-1]==0);
+    memset(source,0,2*page);
+    CHECK(!memory_svc(0x04,(uintptr_t)destination,(uintptr_t)source,2*page));
+    filled(destination,2*page,0);
+    CHECK(!memory_svc(0x05,(uintptr_t)destination,(uintptr_t)source,2*page));
+    filled(destination+2*page,page,0x61);
+    CHECK(!memory_svc(0x05,(uintptr_t)(destination+2*page),(uintptr_t)(source+2*page),page));
+#endif
     /* Released stack pages may retain host RW protection, but their guest
      * ledger is Free. They cannot masquerade as an external host allocation. */
     CHECK(memory_svc(0x04,(uintptr_t)(g_stack+4*page),(uintptr_t)destination,2*page));

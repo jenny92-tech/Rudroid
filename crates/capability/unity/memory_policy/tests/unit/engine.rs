@@ -24,6 +24,7 @@ static STRIPPED: AtomicBool = AtomicBool::new(false);
 static VERSION_2021: [u16; 11] = [50, 48, 50, 49, 46, 51, 46, 49, 54, 102, 49];
 static VERSION_6000: [u16; 11] = [54, 48, 48, 48, 46, 48, 46, 54, 49, 102, 49];
 static VERSION_ADJACENT: [u16; 11] = [54, 48, 48, 48, 46, 48, 46, 54, 50, 102, 49];
+static VERSION_UNKNOWN: [u16; 11] = [48, 46, 48, 46, 48, 46, 48, 46, 48, 102, 49];
 static ASSEMBLY: [usize; 1] = [1];
 static TRUE: u8 = 1;
 static FALSE: u8 = 0;
@@ -168,12 +169,11 @@ unsafe extern "C" fn string_length(_: Ptr) -> i32 {
     11
 }
 unsafe extern "C" fn string_chars(_: Ptr) -> *const u16 {
-    if MAJOR.load(SeqCst) == 6000 {
-        VERSION_6000.as_ptr()
-    } else if MAJOR.load(SeqCst) == 6001 {
-        VERSION_ADJACENT.as_ptr()
-    } else {
-        VERSION_2021.as_ptr()
+    match MAJOR.load(SeqCst) {
+        6000 => VERSION_6000.as_ptr(),
+        6001 => VERSION_ADJACENT.as_ptr(),
+        0 => VERSION_UNKNOWN.as_ptr(),
+        _ => VERSION_2021.as_ptr(),
     }
 }
 unsafe extern "C" fn unbox(object: Ptr) -> Ptr {
@@ -188,7 +188,7 @@ unsafe extern "C" fn bytes() -> i64 {
     1024
 }
 extern "C" fn so_symbol(_module: Ptr, name: HostStr<'_>) -> usize {
-    let wide = MAJOR.load(SeqCst) == 6000;
+    let wide = MAJOR.load(SeqCst) >= 6000;
     let stripped = STRIPPED.load(SeqCst);
     match name.to_cstr().unwrap().to_bytes() {
         b"il2cpp_domain_get" | b"il2cpp_thread_current" => domain as usize,
@@ -289,22 +289,27 @@ fn both_notification_shapes_exceptions_async_completion_and_exact_root_release()
         Some("UnloadUnusedAssets/isDone return type mismatch")
     );
     BAD_RETURN.store(false, SeqCst);
-    // Unverified builds are rejected BEFORE any root creation.
-    let root_calls = ROOT_CALLS.load(SeqCst);
+    // Unity 2021 (U32) and adjacent Unity 6 (PointerWidth) builds work without per-build whitelists.
     NOTIFY_ARGC.store(0, SeqCst);
     for version in [2021, 6001] {
         MAJOR.store(version, SeqCst);
-        let mut engine = Engine::discover(api()).unwrap();
+        let engine = Engine::discover(api()).unwrap();
         assert!(engine.supports_notification());
-        assert!(!engine.supports_cleanup());
-        assert!(engine
-            .cleanup_unavailable()
-            .unwrap()
-            .contains("unverified Unity build"));
-        assert!(engine.request().is_err());
-        assert_eq!(ROOTS.load(SeqCst), 0);
-        assert_eq!(ROOT_CALLS.load(SeqCst), root_calls);
+        assert!(engine.supports_cleanup(), "major={version}");
     }
+    // Unrecognized/malformed version strings are still rejected BEFORE any root creation.
+    let root_calls = ROOT_CALLS.load(SeqCst);
+    MAJOR.store(0, SeqCst);
+    let mut engine = Engine::discover(api()).unwrap();
+    assert!(engine.supports_notification());
+    assert!(!engine.supports_cleanup());
+    assert!(engine
+        .cleanup_unavailable()
+        .unwrap()
+        .contains("unrecognized Unity version"));
+    assert!(engine.request().is_err());
+    assert_eq!(ROOTS.load(SeqCst), 0);
+    assert_eq!(ROOT_CALLS.load(SeqCst), root_calls);
     // Missing optional collector/measurement exports do not suppress
     // a validated developer notification or create an unrooted unload.
     MAJOR.store(6000, SeqCst);

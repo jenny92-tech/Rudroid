@@ -89,7 +89,7 @@ pub(crate) extern "C" fn build_guest_plan(
 
     // Real Unity NativeLoader.load owns engine JNI_OnLoad when libunity is present.
     let game_files = api
-        .config_string(c"paths.game_files", 4096)
+        .config_path(c"paths.game_files")
         .map(PathBuf::from);
     if game_files
         .as_ref()

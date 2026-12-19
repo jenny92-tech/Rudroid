@@ -5,15 +5,47 @@ use super::*;
 use rudroid_common::registry::{HostStr, RudroidModuleLoadedCallback};
 
 #[test]
-fn oracle_constants_are_byte_faithful() {
+fn shared_constants_and_symbol_names_match_the_guest_contract() {
     assert_eq!(STUB_ERR_PLUGIN_MISSING, 18);
     assert_eq!(SET_OUTPUT_SYMBOLS[0], "FMOD5_System_SetOutput");
     assert_eq!(SET_OUTPUT_SYMBOLS[2], "_ZN4FMOD6System9setOutputE15FMOD_OUTPUTTYPE");
-    assert_eq!(OUT_AUDIOTRACK, 15);
+    assert_eq!(OUT_AUTODETECT, 0);
     assert_eq!(OUT_NOSOUND, 2);
-    assert_eq!(OUT_OPENSL, 16);
+    assert_eq!(OUT_WAVWRITER_NRT, 5);
     assert!(GUEST_LIBRARIES.iter().all(|p| p.contains("libfmod")));
     assert_eq!(LOG_TAG, "FMOD");
+}
+
+#[test]
+fn device_ordinals_are_opaque_and_guest_success_is_final() {
+    for requested in [11, 12, 15, 16, 18] {
+        for (first, auto, expected) in [(0, 23, 0), (18, 0, 0), (18, 23, 18)] {
+            let mut calls = Vec::new();
+            let result = select_output(requested, |candidate| {
+                calls.push(candidate);
+                if candidate == requested { first } else { auto }
+            });
+            assert_eq!(result, expected);
+            let mut wanted = vec![requested];
+            if first != 0 { wanted.push(OUT_AUTODETECT); }
+            assert_eq!(calls, wanted);
+        }
+    }
+}
+
+#[test]
+fn non_device_requests_are_forwarded_exactly_once_even_on_failure() {
+    for requested in [-1, 0, 1, 2, 3, 4, 5, i32::MAX] {
+        for status in [0, 18] {
+            let mut calls = Vec::new();
+            let result = select_output(requested, |candidate| {
+                calls.push(candidate);
+                status
+            });
+            assert_eq!(calls, [requested]);
+            assert_eq!(result, status);
+        }
+    }
 }
 
 #[test]
@@ -34,7 +66,7 @@ fn outcome_tracks_the_honest_states() {
 /// Host Config key `sdk_fmod.embedded_unity_audio` (default false) selects the
 /// embedded-Unity posture. The guarantee under test is narrow but load-bearing:
 /// in that mode init subscribes to NOTHING and arms no state, so a `Fmod` module
-/// event can never reach the oracle's forced-NOSOUND + OK fallback and no
+/// event can never reach the external SDK output selection and no
 /// `SetOutput` detour exists. Everything else the host table offers must stay
 /// untouched, which `stubbed()` enforces by panicking on any other entry.
 #[test]

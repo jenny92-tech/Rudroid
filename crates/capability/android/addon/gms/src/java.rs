@@ -3,25 +3,19 @@
 //! POS: optional GMS facade; no duplicate task ownership, queue or native object pointers
 #![forbid(unsafe_code)]
 use rudroid_common::{
+    jni_abi::alloc_object_named,
     jni_env::{JObject, JniEnv, Native},
     jni_tasks::{self, Namespace},
 };
-use std::ffi::CStr;
-fn alloc(e: JniEnv, name: &CStr) -> JObject {
-    let c = e.find_class(name);
-    let o = e.alloc_object(c);
-    e.delete_local_ref(c);
-    o
-}
 extern "C" fn no(_: JniEnv, _: JObject) -> u8 {
     0
 }
 extern "C" fn initialize(_: JniEnv, _: JObject, _: JObject) {}
 extern "C" fn client(e: JniEnv, _: JObject, _: JObject) -> JObject {
-    alloc(e, c"com/google/android/gms/games/GamesSignInClient")
+    alloc_object_named(e, c"com/google/android/gms/games/GamesSignInClient")
 }
 extern "C" fn authentication(e: JniEnv, _: JObject) -> JObject {
-    let auth = alloc(e, c"com/google/android/gms/games/AuthenticationResult");
+    let auth = alloc_object_named(e, c"com/google/android/gms/games/AuthenticationResult");
     let task = jni_tasks::completed(e, Namespace::Gms, auth);
     e.delete_local_ref(auth);
     task

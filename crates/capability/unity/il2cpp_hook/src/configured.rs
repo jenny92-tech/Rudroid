@@ -43,6 +43,9 @@ pub(super) fn apply(host: &HostApiV0) {
     let Some(requests) = REQUESTS.get() else {
         return;
     };
+    if rudroid_common::pad::Route::read(host) == rudroid_common::pad::Route::Tck {
+        super::tck::arm(host, BASE.load(Ordering::Acquire));
+    }
     if requests.is_empty()
         && LAYOUT.get().and_then(Option::as_ref).is_none()
     {
@@ -76,28 +79,73 @@ pub(super) fn apply(host: &HostApiV0) {
                 class.map_err(|_| "class contains NUL")?,
                 method.map_err(|_| "method contains NUL")?,
             );
+            let field_name = request
+                .field_name
+                .as_deref()
+                .map(|s| CString::new(s.as_bytes()).map_err(|_| "field_name contains NUL"))
+                .transpose()?;
+            let source_field_name = request
+                .source_field_name
+                .as_deref()
+                .map(|s| CString::new(s.as_bytes()).map_err(|_| "src_field_name contains NUL"))
+                .transpose()?;
+            let fallback_string = request
+                .fallback_string
+                .as_deref()
+                .map(|s| CString::new(s.as_bytes()).map_err(|_| "fallback_string contains NUL"))
+                .transpose()?;
+            // Map config `arg` to the AAPCS64 integer/reference register:
+            // -1 always selects x0 (instance `this` or static param 0);
+            // non-negative selects param N (xN for static methods, x(N+1) for instance methods).
+            let is_static = api
+                .exact_image(&request.assembly)
+                .and_then(|img| api.class_from_name(img, &namespace, &class))
+                .and_then(|cls| api.unique_method(cls, &method, request.argument_count as u32))
+                .and_then(|m| api.method_flags(m))
+                .is_some_and(|flags| flags & 0x10 != 0);
+            let object_register = if request.object_argument < 0 {
+                0
+            } else if is_static {
+                request.object_argument as usize
+            } else {
+                request.object_argument as usize + 1
+            };
+            let field_kind = match request.field_type.as_str() {
+                "i32" => managed_hooks::FieldKind::I32,
+                "bool" => managed_hooks::FieldKind::Bool,
+                "f32" => managed_hooks::FieldKind::F32,
+                _ => managed_hooks::FieldKind::Auto,
+            };
             let spec = PatchSpec {
                 assembly: &assembly,
                 namespace: &namespace,
                 class: &class,
                 method: &method,
                 argc: request.argument_count as u32,
-                object_register: if request.object_argument < 0 {
-                    0
-                } else {
-                    request.object_argument as usize + 1
-                },
+                object_register,
                 field_offset: usize::try_from(request.field).ok(),
+                field_name: field_name.as_deref(),
                 source_offset: usize::try_from(request.source_field).ok(),
+                source_field_name: source_field_name.as_deref(),
                 multiplier: request.multiplier,
                 value: request.value,
-                integer: request.integer_field,
+                expected: request.expected,
+                restore_after_call: request.restore_after_call,
+                field_kind,
+                match_string: request.match_string.as_deref(),
+                fallback_string: fallback_string.as_deref(),
+                hfa_values: request.hfa_values,
+                hfa_param: (request.object_argument >= 0).then_some(request.object_argument as usize),
+                label: Some(&request.id),
                 mode: match request.mode {
                     PatchMode::Scale => managed_hooks::PatchMode::Scale,
                     PatchMode::Freeze => managed_hooks::PatchMode::Freeze,
                     PatchMode::ForceReturn => managed_hooks::PatchMode::ForceReturn,
                     PatchMode::Trace => managed_hooks::PatchMode::Trace,
                     PatchMode::Bypass => managed_hooks::PatchMode::Bypass,
+                    PatchMode::TempOverride => managed_hooks::PatchMode::TempOverride,
+                    PatchMode::StringFallback => managed_hooks::PatchMode::StringFallback,
+                    PatchMode::SetHfa => managed_hooks::PatchMode::SetHfa,
                 },
             };
             let plan = ManagedHookPlan::patch(api, &spec)?;

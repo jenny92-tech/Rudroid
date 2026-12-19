@@ -39,6 +39,22 @@ int main(int argc,char **argv) {
     for(size_t i=113;i<size;i++)assert(image[i]==0);
     assert(!mprotect(image,size,PROT_READ|PROT_EXEC)&&image[112]==0x37);
     assert(!munmap(image,size));
+    /* Zero runs cross several staging buffers. Include an unaligned last
+     * byte and nonzero bytes immediately on either side of a chunk edge. */
+    assert(!ftruncate(fd,0)&&!ftruncate(fd,0x18003));
+    const unsigned char pair[]={0x17,0x82};
+    assert(pwrite(fd,pair,2,page+0x3fff)==2&&pwrite(fd,pair,2,0x18001)==2);
+    image=dm_linux_module_file_map(path,page+1,&size,&prefix);
+    assert(image!=MAP_FAILED&&size==0x1c000&&prefix==page);
+    for(size_t i=page;i<size;i++){
+        unsigned expected=i==page+0x3fff||i==0x18001?0x17:i==page+0x4000||i==0x18002?0x82:0;
+        assert(image[i]==expected);
+    }
+    /* No stores to equal pages, including a short final comparison. */
+    unsigned char *same=mmap(NULL,size,PROT_READ,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    assert(same!=MAP_FAILED);
+    dm_linux_copy_changed_pages(same,image+page+0x4001,0x18000-page-0x4001);
+    assert(!munmap(same,size)&&!munmap(image,size));
     assert(!ftruncate(fd,0));size=7;prefix=8;errno=0;
     assert(dm_linux_module_file_map(path,SIZE_MAX,&size,&prefix)==MAP_FAILED&&errno==EINVAL&&size==7&&prefix==8);
     assert(!close(fd)&&!unlink(path));

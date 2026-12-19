@@ -86,7 +86,6 @@ macro_rules! declare_descriptor {
         $crate::declare_descriptor!($id, $kind, package = $pkg, requires = None::<&str>);
     };
     ($id:expr, $kind:expr, package = $pkg:expr, requires = $reqs:expr) => {
-        $crate::export_pgo_training!();
         $crate::export_build_profile!();
         #[no_mangle]
         extern "C" fn rudroid_plugin_descriptor(

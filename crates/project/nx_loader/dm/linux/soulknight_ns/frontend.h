@@ -13,7 +13,11 @@ int main(int argc,char **argv) {
     return dm_linux_front_main(argc,argv);
 }
 static const char *dm_title_window_name(int probe) { (void)probe;return "元气骑士_ns"; }
-static void dm_title_drawable(int w,int h) { (void)w;(void)h; }
+#include "resolution_policy.h"
+static void dm_title_drawable(int w,int h) {
+    if(w<=0||!soul_resolution_policy(getenv("DM_SOUL_ASPECT"),getenv("DM_SOUL_RENDER_SCALE"),h,&soul_render_size))
+        die("Invalid Soul Knight drawable, aspect or render scale");
+}
 static void dm_title_surface_probe(int probe,int w,int h) {
 #ifdef DM_LINUX_GLES
     if(probe)printf("SOULKNIGHT_GLES=1\nPORTKIT_DISPLAY_WIDTH=%d\nPORTKIT_DISPLAY_HEIGHT=%d\n",w,h);

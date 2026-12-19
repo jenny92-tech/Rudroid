@@ -94,6 +94,10 @@ fn caller_looper_preserves_owner_queue_exceptions_and_handler_threads() {
         let message_handler=env.alloc_object(class);
         let init=env.method(class,c"<init>",c"(Landroid/os/Looper;Landroid/os/Handler$Callback;)V").unwrap();
         env.call_void(message_handler,init,&[Arg::object(looper),Arg::object(callback)]);
+        let codec = env.find_class(c"android/media/MediaCodecInfo$CodecCapabilities");
+        let planar = env.get_static_field_id(codec, c"COLOR_FormatYUV420Planar", c"I");
+        assert_eq!(env.get_static_int_field(codec, planar), 19);
+        env.delete_local_ref(codec);
         let obtain=env.method(class,c"obtainMessage",c"(I)Landroid/os/Message;").unwrap();
         let message=env.call_object(message_handler,obtain,&[Arg::int(17)]);
         let send_message=env.method(class,c"sendMessage",c"(Landroid/os/Message;)Z").unwrap();

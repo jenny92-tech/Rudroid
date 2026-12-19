@@ -50,6 +50,9 @@ fn real_workspace_walk_sees_every_member_and_the_lockfile() {
         let prefix = format!("project/{independent}/");
         assert!(!rels.iter().any(|r| r.starts_with(&prefix)));
     }
+    assert!(!rels
+        .iter()
+        .any(|r| r.starts_with("capability/android/media/prototype/")));
     // The absolute mirror of each rel path is what build.rs emits as the
     // cargo:rerun-if-changed watch target.
     for file in walk.files.iter().take(8) {

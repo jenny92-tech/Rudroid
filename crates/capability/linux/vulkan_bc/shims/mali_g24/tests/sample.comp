@@ -1,0 +1,17 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(std430, set = 0, binding = 1) writeonly buffer Output { vec4 pixels[]; };
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(source, 0);
+    if (any(greaterThanEqual(pixel, size))) return;
+#ifdef BC_LINEAR
+    vec2 uv = (vec2(pixel) + vec2(1.0, 0.5)) / vec2(size);
+    vec4 value = textureLod(source, uv, 0.0);
+#else
+    vec4 value = texelFetch(source, pixel, 0);
+#endif
+    pixels[pixel.y * size.x + pixel.x] = value;
+}

@@ -17,7 +17,6 @@ static SDL_Window *bound_window;
 static struct wl_display *wayland_display;
 static struct wl_surface *wayland_surface;
 static void *private_library;
-static void (*pixel_size)(SDL_Window *, int *, int *);
 static _Atomic uint64_t drawable_size;
 
 int dm_linux_vulkan_private_requested(void) {
@@ -50,8 +49,8 @@ int dm_linux_vulkan_bind_window(SDL_Window *window) {
     bound_window = window;
     wayland_display = native.display;
     wayland_surface = native.surface;
-    pixel_size = (void (*)(SDL_Window *, int *, int *))dlsym(RTLD_DEFAULT, "SDL_GetWindowSizeInPixels");
-    if (!pixel_size) { SDL_SetError("Private WSI requires SDL_GetWindowSizeInPixels (SDL 2.26+)"); return 0; }
+    int probe_w = 0, probe_h = 0;
+    if (!rudroid_sdl_window_pixel_size(window, &probe_w, &probe_h)) return 0;
     dm_linux_vulkan_refresh_drawable_size(window);
     if (!atomic_load(&drawable_size)) { SDL_SetError("Private Wayland drawable has no pixel extent"); return 0; }
     fprintf(stderr, "LINUX_WSI layer=%s library=%s\n", private_layer, library_path);
@@ -104,10 +103,9 @@ VkResult dm_linux_vulkan_create_surface(SDL_Window *window, PFN_vkGetInstancePro
 
 void dm_linux_vulkan_refresh_drawable_size(SDL_Window *window) {
     /* Only called from SDL's creator thread. Render workers read the snapshot. */
-    if (private_library && window == bound_window && pixel_size) {
-        int width, height;
-        pixel_size(window, &width, &height);
-        if (width > 0 && height > 0)
+    if (private_library && window == bound_window) {
+        int width = 0, height = 0;
+        if (rudroid_sdl_window_pixel_size(window, &width, &height) && width > 0 && height > 0)
             atomic_store(&drawable_size, ((uint64_t)(uint32_t)width << 32) | (uint32_t)height);
     }
 }

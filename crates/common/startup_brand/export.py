@@ -28,6 +28,7 @@ def export(pack, check):
     # Only runtime input and layout cross the repository boundary.
     files = {ROOT / 'design.rs': rust(DESIGN).encode()}
     dest = pack / '_kit/artwork/startup'
+    files[dest / 'render.py'] = (ROOT / 'render.py').read_bytes()
     files[dest / 'design.json'] = (ROOT / 'design.json').read_bytes()
     files[dest / 'mascot.rgba'] = (ROOT / 'assets/mascot.rgba').read_bytes()
     for path, data in files.items():

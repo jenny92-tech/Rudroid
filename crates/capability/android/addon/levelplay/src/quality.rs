@@ -62,10 +62,7 @@ extern "C" fn run(env: JniEnv, job: JObject) {
         job,
         field(env, JOB, c"listener", c"Ljava/lang/Object;", false),
     );
-    let class = env.find_class(c"java/lang/Integer");
-    let number = env
-        .method(class, c"<init>", c"(I)V")
-        .map_or(std::ptr::null_mut(), |ctor| env.new_object(class, ctor, &[Arg::int(-1)]));
+    let number = rudroid_common::jni_abi::box_integer(env, -1);
     let error = env.new_string_utf(c"AdQuality unavailable in offline Linux runtime");
     invoke_proxy_arguments(
         env,
@@ -76,7 +73,7 @@ extern "C" fn run(env: JniEnv, job: JObject) {
         &[Arg::int(-1), Arg::object(error)],
         &[number, error],
     );
-    for value in [class, number, error, listener] {
+    for value in [number, error, listener] {
         env.delete_local_ref(value);
     }
 }

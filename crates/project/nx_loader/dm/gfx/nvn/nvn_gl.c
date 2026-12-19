@@ -24,7 +24,7 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include "../../linux/window_gles.h"
-#include "status_hud/status_hud.h"
+#include "status_hud/gles.h"
 #include "../../android/nvn_platform_backend.h"
 #include "../tex/nvn_deswizzle.h"
 #include "../tex/nvn_bcdec.h"
@@ -172,8 +172,7 @@ static void gl_initialize(void){
     if(L.coherent_reads&&!L.uniform_snapshot)gl_stop("coherent reads require whole-draw uniform snapshot guards",0);
     gl_enter();GLint major=0,minor=0;glGetIntegerv(GL_MAJOR_VERSION,&major);glGetIntegerv(GL_MINOR_VERSION,&minor);
     fprintf(stderr,"[nvn-gles] CAPS vendor=%s renderer=%s version=%s shader=%s filter=%d\n",glGetString(GL_VENDOR),glGetString(GL_RENDERER),glGetString(GL_VERSION),glGetString(GL_SHADING_LANGUAGE_VERSION),L.filter);
-    char hud_api[32];snprintf(hud_api,sizeof hud_api,"OpenGL ES %d.%d",major,minor);
-    dm_linux_status_hud_init(hud_api,(const char *)glGetString(GL_RENDERER));
+    portkit_gles_init(SDL_GL_GetProcAddress);
     fprintf(stderr,"[nvn-gles] RESOURCE_REUSE enabled=%d texture_budget_bytes=%llu\n",L.resource_reuse,(unsigned long long)GL_RESOURCE_BUDGET);
     L.mali_g52_g13=!strcmp((const char *)glGetString(GL_RENDERER),"Mali-G52")&&strstr((const char *)glGetString(GL_VERSION),"v1.g13p0");
     if(major<3||(major==3&&minor<2))gl_stop("GLES 3.2 required by prepared shader bank",major*10+minor);

@@ -47,6 +47,8 @@ use std::ffi::{c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+mod fade;
+mod post;
 use rudroid_common::handles::HandleTable;
 use rudroid_unity_common::il2cpp::{Il2cpp, Image, Method, StaticI32Method};
 use rudroid_common::registry::RudroidModuleEvent;
@@ -1172,6 +1174,15 @@ extern "C" fn on_il2cpp_ready(event: Option<&RudroidModuleEvent>, user: *mut c_v
     );
     // SAFETY: Il2cppReady runs right after `il2cpp_init` returned, before
     // managed code executes the targets; patch windows keep execute permission.
+    // Reviewed HK ARM64 IL2CPP bodies: UpdateStateChanges and ResetLoopCount.
+    // Other builds must be reviewed independently before enabling the probe.
+    const LOOP_SIGNATURES: [u64; 2] = [0x71ac0f7df6e4a5f2, 0xfab52efd6f5578cd];
+    // SAFETY: same pinned modules and quiescent Unity thread as viewport install.
+    unsafe { rudroid_unity_common::playmaker::install(&api, &armed.api, LOOP_SIGNATURES, 0xc99057e3116bb3bb) };
+    // SAFETY: the same quiescent Unity-thread installation contract applies.
+    unsafe { fade::install(&api, &armed.api) };
+    // SAFETY: same pinned, quiescent metadata installation phase.
+    unsafe { post::install(&api, &armed.api) };
     let events = unsafe { install(&api, &armed.features) };
         for event in &events {
         api_log(&armed.api, &event.log_line());

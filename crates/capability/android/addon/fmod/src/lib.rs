@@ -24,10 +24,8 @@
 //!    ARM64 inline detour (the shared `rudroid_common::arm64_detour`;
 //!    capability crates never statically link each other and the Host API
 //!    has no hook slot). The
-//!    hook body is the oracle `set_output_hook`: the AUDIOTRACK → NOSOUND →
-//!    OPENSL → AUTODETECT → requested try-order against the callable
-//!    trampoline, the reentrancy depth guard, and the forced-NOSOUND OK
-//!    fallback with the oracle log lines.
+//!    output selector preserves the guest's SDK-specific request and can
+//!    retry through that same SDK's automatic device selection once.
 //!
 //! Missing guest libraries keep the explicit `StubbedMissingGuest` state
 //! (log + the Java stub set still registered); a present-but-broken file
@@ -77,11 +75,11 @@ pub const LOG_TAG: &str = "FMOD";
 /// FMOD runtime is absent (oracle sdk_fmod.cpp).
 pub const STUB_ERR_PLUGIN_MISSING: i64 = 18;
 
-/// FMOD output types (oracle enum in sdk_fmod.cpp).
+/// Only the shared FMOD output prefix has stable meaning across supported
+/// revisions. Device ordinals (including AudioTrack and OpenSL) move.
 pub const OUT_AUTODETECT: i32 = 0;
 pub const OUT_NOSOUND: i32 = 2;
-pub const OUT_AUDIOTRACK: i32 = 15;
-pub const OUT_OPENSL: i32 = 16;
+const OUT_WAVWRITER_NRT: i32 = 5;
 
 /// The oracle symbol candidates for SetOutput, in probe order.
 pub const SET_OUTPUT_SYMBOLS: [&str; 3] = [
@@ -98,8 +96,7 @@ pub enum FmodOutcome {
     /// Engine-embedded FMOD selection: only the shared-VM `org/fmod` class
     /// surface is registered. This says NOTHING about a mixer being open,
     /// audible playback, or an SDK/authorization result, and it is reached
-    /// without any module subscription or `SetOutput` detour (the
-    /// forced-NOSOUND + OK fallback cannot run here). The engine's own
+    /// without any module subscription or `SetOutput` detour. The engine's own
     /// `fmodGetInfo`/`fmodProcess` stay the engine's and stay honest.
     EmbeddedUnityAudio,
     /// No guest FMOD library: the explicit stub state (org/fmod registered).
@@ -257,8 +254,9 @@ fn join_with_env(api: &HostApiV0, env: JniEnv) -> Result<(), &'static str> {
             }
             return Err("FMOD.checkInit did not resolve against the catalog");
         };
-        let ready = env.call_static_boolean(class, method_id, &[]);
-        if !ready {
+        // Java helper readiness gives no evidence about the selected output or PCM.
+        let java_ready = env.call_static_boolean(class, method_id, &[]);
+        if !java_ready {
             env.delete_local_ref(class);
             return Err("FMOD.checkInit did not answer true");
         }
@@ -290,9 +288,20 @@ pub extern "C" fn rudroid_plugin_register_jni(api: Option<&'static HostApiV0>) -
 
 type SetOutputFn = unsafe extern "C" fn(system: *mut c_void, output_type: i32) -> i32;
 
-/// The oracle `set_output_hook`: try the host-sane output order against the
-/// callable original, with the reentrancy depth guard, and the forced-
-/// NOSOUND OK fallback (oracle sdk_fmod.cpp, line-faithful).
+/// The guest and its loaded FMOD library own the device ABI. Unity version
+/// cannot identify a separately bundled SDK. Preserve explicit offline, file
+/// and silent requests, and never manufacture a silent fallback. SetOutput
+/// success alone says nothing about System::init or audible PCM.
+fn select_output(requested: i32, mut set: impl FnMut(i32) -> i32) -> i32 {
+    let first = set(requested);
+    // 0 auto, 1 unknown (query only), 2..=5 silent/file modes including NRT.
+    // Invalid negative values and the forced-width sentinel aren't devices.
+    if first == 0 || requested <= OUT_WAVWRITER_NRT || requested == i32::MAX {
+        return first;
+    }
+    if set(OUT_AUTODETECT) == 0 { 0 } else { first }
+}
+
 unsafe extern "C" fn set_output_hook(system: *mut c_void, output_type: i32) -> i32 {
     let orig = SET_OUTPUT_ORIG.get();
     let state = STATES.get(ARMED.load(Ordering::SeqCst) as *mut c_void);
@@ -304,8 +313,7 @@ unsafe extern "C" fn set_output_hook(system: *mut c_void, output_type: i32) -> i
     // This closure stays inside the hook and cannot retain the System.
     let call_original = |candidate| unsafe { orig(system, candidate) };
 
-    // Reentrancy guard (oracle g_set_output_depth): the try-order calls the
-    // original, which some hosts re-enter through.
+    // Some SDKs re-enter SetOutput. Only the outer call may retry.
     thread_local! {
         static DEPTH: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     }
@@ -313,41 +321,14 @@ unsafe extern "C" fn set_output_hook(system: *mut c_void, output_type: i32) -> i
         return call_original(output_type);
     }
 
-    api_log(&state.api, &format!("SetOutput requested type={output_type}"));
-    let try_order = [
-        OUT_AUDIOTRACK,
-        OUT_NOSOUND,
-        OUT_OPENSL,
-        OUT_AUTODETECT,
-        output_type,
-    ];
-
     DEPTH.set(DEPTH.get() + 1);
-    let mut best = STUB_ERR_PLUGIN_MISSING as i32;
-    for candidate in try_order {
-        let result = call_original(candidate);
-        api_log(&state.api, &format!("  try type={candidate} -> result={result}"));
-        if result == 0 {
-            DEPTH.set(DEPTH.get() - 1);
-            return 0;
-        }
-        best = result;
-    }
-
-    // All candidates failed: the oracle forces NOSOUND and returns OK — the
-    // silent stand-in the reference ships (recorded; the host audio-policy
-    // rejection of silent drivers is the kit-side counterpart, see the
-    // ticket-55 pump).
-    let nosound = call_original(OUT_NOSOUND);
+    let result = select_output(output_type, |candidate| {
+        let status = call_original(candidate);
+        api_log(&state.api, &format!("SetOutput requested={output_type} tried={candidate} result={status}"));
+        status
+    });
     DEPTH.set(DEPTH.get() - 1);
-    if nosound == 0 {
-        return 0;
-    }
-    api_log(
-        &state.api,
-        &format!("SetOutput all failed (last={best}); returning OK for NOSOUND"),
-    );
-    0
+    result
 }
 
 /// Unity module event (the reference on_unity_loaded trigger): check the
@@ -363,7 +344,7 @@ extern "C" fn on_unity_loaded(event: Option<&RudroidModuleEvent>, user: *mut c_v
         api_log(&state.api, "repeated unity module event; already attempted (idempotent)");
         return;
     }
-    let Some(game_files) = state.api.config_string(c"paths.game_files", 512).filter(|value| !value.is_empty()) else {
+    let Some(game_files) = state.api.config_path(c"paths.game_files").filter(|value| !value.is_empty()) else {
         api_log(
             &state.api,
             "paths.game_files not configured; guest library presence unknown (staying pending)",
@@ -495,7 +476,7 @@ pub unsafe fn plugin_init(api: &HostApiV0) -> c_int {
     if audio::embedded_unity_audio(api) {
         // Selected mode: the mixer policy is configured as usual, and NOTHING
         // here subscribes to Unity/Fmod/FmodStudio or installs a detour, so the
-        // historical forced-NOSOUND + OK fallback is unreachable even if a Fmod
+        // external SDK output selector is unreachable even if a Fmod
         // module event is emitted. No ARMED state exists to serve a hook body.
         api_log(
             api,

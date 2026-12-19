@@ -157,8 +157,11 @@ def arg(name):
 if command == "convert":
     assert arg("--steps") == "shaders,settings,audio,quality"
     assert arg("--set") == "settings.graphics_apis=[11]"
-    assert json.loads(Path(arg("--config")).read_text()) == {}
+    assert json.loads(Path(arg("--config")).read_text())["steps"] == [
+        "shaders", "textures", "settings", "audio",
+    ]
     data = Path(args[0])
+    assert (data / ".rudroid-convert.json").is_file()
     assert data.name == "Original Data" and data.parent != Path.cwd()
     assert (data / "Unconverted").read_bytes() == b"unchanged file"
     (data / "globalgamemanagers").write_bytes(b"converted settings")

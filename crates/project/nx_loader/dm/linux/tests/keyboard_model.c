@@ -28,5 +28,8 @@ int main(void){
     dm_kbd_init(&s,"99999999999999999999999999999",0,0,100);assert(!dm_kbd_accept(&s));
     dm_kbd_init(&s,"",15,1,-1);dm_kbd_press(&s,2);assert(s.result==-1&&!s.text[0]);
     dm_kbd_init(&s,"Ab",15,1,-1);s.row=4;s.col=6;dm_kbd_press(&s,1);assert(s.result==1);
+    dm_kbd_init(&s,"",32,0,-1);dm_kbd_press(&s,1);dm_kbd_press(&s,1ull<<15);dm_kbd_press(&s,1);
+    dm_kbd_press(&s,1ull<<6);dm_kbd_press(&s,1);dm_kbd_press(&s,1ull<<7);dm_kbd_press(&s,1);
+    assert(!strcmp(s.text,"1qQ!"));dm_kbd_press(&s,8);assert(!strcmp(s.text,"1qQ! "));
     puts("Linux keyboard: controller entry, name validation, UTF-8 boundaries and cancellation passed");
 }

@@ -19,6 +19,9 @@ static void linux_texture_census(uint64_t sequence, uint64_t frame) {
     if (!out) die("Linux texture census open", errno);
     fprintf(out, "serial,width,height,depth,levels,layers,nvn_format,vk_format,usage,allocation_bytes,extra_bytes,cpu_baseline_bytes\n");
     uint64_t bytes = 0, extra = 0, baseline = 0;
+#ifdef DM_LINUX_SOULKNIGHT
+    uint64_t unique = 0;
+#endif
     unsigned count = 0;
     for (unsigned i = 0; i < LIMIT_OBJECTS; ++i) {
         const VTexture *t = &G.textures[i];
@@ -32,8 +35,25 @@ static void linux_texture_census(uint64_t sequence, uint64_t frame) {
             (unsigned long long)other, (unsigned long long)t->cpu_snapshot_size);
         ++count; bytes += t->allocation_size; extra += other;
         baseline += t->cpu_snapshot_size;
+#ifdef DM_LINUX_SOULKNIGHT
+        /* Count live owners in this on-demand census only. Retiring images
+         * may still hold references in the renderer allocation ledger. */
+        if (t->cpu_snapshot) {
+            unsigned j = 0;
+            for (; j < i; ++j) {
+                const VTexture *p = &G.textures[j];
+                if (p->serial && p->image && p->cpu_snapshot == t->cpu_snapshot) break;
+            }
+            if (j == i) unique += t->cpu_snapshot_size;
+        }
+#endif
     }
     if (fclose(out)) die("Linux texture census close", errno);
+#ifdef DM_LINUX_SOULKNIGHT
+    fprintf(stderr, "[nvn-vulkan] CPU_SNAPSHOT_CENSUS sequence=%llu frame=%llu logical_bytes=%llu unique_bytes=%llu shared_bytes=%llu\n",
+        (unsigned long long)sequence, (unsigned long long)frame,
+        (unsigned long long)baseline, (unsigned long long)unique, (unsigned long long)(baseline-unique));
+#endif
     fprintf(stderr, "[nvn-vulkan] LINUX_TEXTURE_CENSUS sequence=%llu frame=%llu textures=%u image_bytes=%llu extra_bytes=%llu cpu_baseline_bytes=%llu path=%s\n",
         (unsigned long long)sequence, (unsigned long long)frame, count,
         (unsigned long long)bytes, (unsigned long long)extra,

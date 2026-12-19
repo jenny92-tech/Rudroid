@@ -12,3 +12,6 @@ struct rudroid_wayland_window {
 };
 // 1 on success, 0 with an SDL error on failure. Writes only on success.
 int rudroid_sdl_wayland_window(SDL_Window *window, struct rudroid_wayland_window *out);
+// Runtime-resolved SDL_GetWindowSizeInPixels (SDL 2.26+) without raising the
+// link-time SDL ABI floor. Returns 1 on success, 0 with an SDL error on failure.
+int rudroid_sdl_window_pixel_size(SDL_Window *window, int *width, int *height);

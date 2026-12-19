@@ -9,23 +9,44 @@ fn touch_diagnostics_are_quiet_unless_enabled_and_ignore_other_events() {
     quiet.empty_poll();
     assert_eq!(quiet.take(true), None);
     assert_eq!((quiet.emitted, quiet.batch), (0, 0));
-    let mut trace = TouchTrace { enabled: true, ..TouchTrace::default() };
-    for _ in 0..100 { assert_eq!(trace.take(false), None); }
-    assert_eq!(trace.emitted, 0, "keys, scripts, mouse and finger motion cannot consume or output samples");
+    let mut trace = TouchTrace {
+        enabled: true,
+        ..TouchTrace::default()
+    };
+    for _ in 0..100 {
+        assert_eq!(trace.take(false), None);
+    }
+    assert_eq!(
+        trace.emitted, 0,
+        "keys, scripts, mouse and finger motion cannot consume or output samples"
+    );
     assert_eq!(trace.take(true), Some(0));
-    assert_eq!(trace.take(true), Some(0), "two touches before a null poll share its drain label");
+    assert_eq!(
+        trace.take(true),
+        Some(0),
+        "two touches before a null poll share its drain label"
+    );
     trace.empty_poll();
     assert_eq!(trace.take(true), None);
-    assert_eq!(trace.emitted, 2, "the per-session budget is never reset by empty polls");
+    assert_eq!(
+        trace.emitted, 2,
+        "the per-session budget is never reset by empty polls"
+    );
 }
 
 #[test]
 fn touch_diagnostic_batch_changes_on_null_and_a_new_session_resets_it() {
-    let mut trace = TouchTrace { enabled: true, ..TouchTrace::default() };
+    let mut trace = TouchTrace {
+        enabled: true,
+        ..TouchTrace::default()
+    };
     assert_eq!(trace.take(true), Some(0));
     trace.empty_poll();
     assert_eq!(trace.take(true), Some(1));
-    let mut next_session = TouchTrace { enabled: true, ..TouchTrace::default() };
+    let mut next_session = TouchTrace {
+        enabled: true,
+        ..TouchTrace::default()
+    };
     assert_eq!(next_session.take(true), Some(0));
     assert_eq!(next_session.emitted, 1);
 }
@@ -149,13 +170,13 @@ fn analog_only_triggers_preserve_both_axis_aliases_and_neutral_without_keys() {
     policy.axes[8..].fill(None);
     let mut state = ControllerState::new(HashMap::from([(42, 1)]), policy.buttons);
     for (axis, slot) in [(A::TriggerLeft, 6), (A::TriggerRight, 7)] {
-        for (raw, expected) in [(i16::MAX, 1.0), (16000, 16000.0/32767.0), (0, 0.0)] {
+        for (raw, expected) in [(i16::MAX, 1.0), (16000, 16000.0 / 32767.0), (0, 0.0)] {
             let events = state.axis_with_policy(42, axis, raw, &policy);
             assert_eq!(events.len(), 1, "no synthetic or unknown-key event");
             assert!(events[0].motion);
             let axes = events[0].axes.unwrap();
             assert_eq!(axes[slot], expected);
-            assert_eq!(axes[slot+2], expected);
+            assert_eq!(axes[slot + 2], expected);
         }
     }
     assert_eq!(state.axis_pressed.get(&42).copied().unwrap_or(0), 0);

@@ -5,26 +5,14 @@
 // ticket 56 fixture (synthetic guest, not the real FMOD library): models the libfmod symbol
 // surface consumed by the read-only oracle `projects/unityloader/plugins/sdk_fmod`:
 //   - JNI_OnLoad: called by the loader through the shared JavaVM per the ticket-52 contract, returns JNI_VERSION_1_6;
-//   - FMOD5_System_SetOutput: the oracle's preferred symbol (the try-order original),
-//     records (output_type, result) per candidate, following the behavior observed by the oracle's set_output_hook.
+//   - FMOD5_System_SetOutput records the original SDK calls made through the hook.
 //
-// original behavior model (matching oracle semantics): AUDIOTRACK(15)/NOSOUND(2)/OPENSL(16)/
-// AUTODETECT(0) are outputs this probe's "driver" supports and return 0 (success); other types return
-// the FMOD_ERR_PLUGIN_MISSING-style 18. Injectable variants (gcc -D, rudroid53 spy convention):
-//   -DRUDROID56_FMOD_NO_SETOUTPUT     drop the SetOutput export (missing-symbol path)
-//   -DRUDROID56_FMOD_AUDIOTRACK_FAILS preferred AUDIOTRACK fails, forcing try-order to continue
-//   -DRUDROID56_FMOD_ALL_FAIL         all candidates fail (oracle forces the NOSOUND fallback)
-//   -DRUDROID56_FMOD_NO_JNI_ONLOAD    drop JNI_OnLoad (module without a VM entry)
-// Evidence exports read by the integration tests: call sequence, latest result, JNI call count.
-
+// Synthetic device choices 11 and 15 represent different SDK layouts.
+// All-fail gives AUTODETECT a distinct error to prove which error propagates.
+// RUDROID56_FMOD_NO_SETOUTPUT and RUDROID56_FMOD_NO_JNI_ONLOAD omit exports.
 #include <stdint.h>
 
-enum {
-    OUT_AUTODETECT = 0,
-    OUT_NOSOUND = 2,
-    OUT_AUDIOTRACK = 15,
-    OUT_OPENSL = 16,
-};
+enum { OUT_AUTODETECT = 0 };
 
 #define RUDROID56_MAX_TRIES 16
 
@@ -57,29 +45,13 @@ static int original_set_output(void* system, int output_type) {
     g_try_count += 1;
     int result;
 #if defined(RUDROID56_FMOD_ALL_FAIL)
-    (void)output_type;
-    result = 18;
-#elif defined(RUDROID56_FMOD_AUDIOTRACK_FAILS)
-    if (output_type == OUT_AUDIOTRACK) {
-        result = 18;
-    } else {
-        result = 0;
-        g_selected_output = output_type;
-    }
+    result = output_type == OUT_AUTODETECT ? 23 : 18;
+#elif defined(RUDROID56_FMOD_DEVICE_FAILS)
+    result = (output_type == 11 || output_type == 15) ? 18 : 0;
 #else
-    switch (output_type) {
-        case OUT_AUTODETECT:
-        case OUT_NOSOUND:
-        case OUT_AUDIOTRACK:
-        case OUT_OPENSL:
-            result = 0;
-            g_selected_output = output_type;
-            break;
-        default:
-            result = 18;
-            break;
-    }
+    result = 0;
 #endif
+    if (result == 0) g_selected_output = output_type;
     if (g_try_count <= RUDROID56_MAX_TRIES) {
         g_try_results[g_try_count - 1] = result;
     }

@@ -50,7 +50,7 @@ __attribute__((constructor)) static void install(void) {
     if(n<=0 || n>=(ssize_t)sizeof(root)-1) return;
     root[n]=0;
     char *slash=strrchr(root,'/');
-    if(!slash || (strcmp(slash+1,"unityloader") && strcmp(slash+1,"rudroid-unity-loader"))) return;
+    if(!slash || strcmp(slash+1,"rudroid")) return;
     *slash=0;
     debug=getenv("RUDROID_DIAGNOSTICS") && !strcmp(getenv("RUDROID_DIAGNOSTICS"),"1");
     if(snprintf(path,sizeof(path),"%s/rudroid.runtime/libandroid_elf_load.so",root)>=(int)sizeof(path) ||

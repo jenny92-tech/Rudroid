@@ -1,0 +1,44 @@
+# 纯 L1 原生规则示例（无需部署 plugin_lua，零 Lua VM 开销，直接由 il2cpp_patch 原生执行）
+
+# 1. 条件临时修改字段并在调用后自动恢复（异常安全，无跨语言开销）
+[[il2cpp_patch]]
+assembly = "Assembly-CSharp"
+namespace = "UnityStandardAssets.ImageEffects"
+class = "BloomOptimized"
+method = "OnRenderImage"
+argc = 2
+arg = -1
+mode = "temp_override"
+field_name = "blurIterations"
+expected = 2
+value = 1
+restore_after_call = true
+
+# 2. 缺失 Shader 名称回退（原调用成功时零分配快速返回）
+[[il2cpp_patch]]
+assembly = "UnityEngine.CoreModule"
+namespace = "UnityEngine"
+class = "Shader"
+method = "Find"
+argc = 1
+arg = 0
+mode = "string_fallback"
+match_string = "Hidden/Internal-Colored"
+fallback_string = "Sprites/Default"
+
+# 3. 覆写 1–4 浮点 HFA 结构体参数（如 Camera.set_rect / Color / Vector3，原生 Rust 速度）
+[[il2cpp_patch]]
+assembly = "UnityEngine.CoreModule"
+namespace = "UnityEngine"
+class = "Camera"
+method = "set_rect"
+argc = 1
+mode = "set_hfa"
+hfa = [0.0, 0.0, 1.0, 1.0]
+
+# 4. 调研热点方法调用次数（有界对数采样日志，不拖慢热路径）
+[[il2cpp_patch]]
+class = "GameManager"
+method = "Update"
+argc = 0
+mode = "trace"

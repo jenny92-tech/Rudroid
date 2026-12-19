@@ -92,6 +92,31 @@ class DefinitionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "尚无匹配"):
                 catalog.detect_device(system_root=root, machine="aarch64")
 
+    def test_detection_accepts_anbernic_os_release_fields_for_rg_vita(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "etc").mkdir()
+            (root / "etc/os-release").write_text(
+                'OS_NAME="ANBERNIC"\nOS_VERSION="V1.0.1"\nHW_DEVICE="RK3576"\n'
+            )
+            (root / "proc/device-tree").mkdir(parents=True)
+            (root / "proc/device-tree/compatible").write_bytes(b"rockchip,rk3576-evb1-v10\0rockchip,rk3576\0")
+            for name in [
+                "dev/mali0",
+                "dev/input/by-path/platform-singleadc-joypad-event-joystick",
+                "run/0-runtime-dir/wayland-1",
+            ]:
+                p = root / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.touch()
+            self.assertEqual(
+                catalog.detect_device(system_root=root, machine="aarch64")["id"],
+                "rg-vita-pro-anbernic",
+            )
+            (root / "etc/os-release").write_text('OS_NAME="ANBERNIC"\nOS_VERSION="V9.9.9"\n')
+            with self.assertRaisesRegex(RuntimeError, "尚无匹配"):
+                catalog.detect_device(system_root=root, machine="aarch64")
+
     def test_game_api_selects_shared_provider_and_never_silently_downgrades(self):
         device = catalog.load_definition(SOURCE / "devices/miniloong-pocket-one.json", SOURCE / "devices")
         environment = catalog.load_environment(device)

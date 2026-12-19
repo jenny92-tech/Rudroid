@@ -3,6 +3,7 @@
 // POS: Pure Linux software-keyboard model; no SDL, guest memory or device I/O.
 #pragma once
 #include <stdint.h>
+#include "../../../../capability/linux/soft_keyboard/soft_keyboard.h"
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
@@ -11,7 +12,7 @@
 enum { DM_KBD_CAP=3007,DM_KBD_ROWS=5,DM_KBD_COLS=10 };
 typedef struct {
     char text[DM_KBD_CAP],error[96];
-    int max_units,name,numeric_max,row,col,lower,result;
+    int max_units,name,numeric_max,row,col,lower,result,symbols,shift;
 } DmLinuxKeyboard;
 static inline int dm_kbd_units(const char *s){
     int units=0;
@@ -30,7 +31,7 @@ static inline int dm_kbd_units(const char *s){
     return units;
 }
 static inline void dm_kbd_init(DmLinuxKeyboard *s,const char *initial,int max_units,int name,int numeric_max){
-    memset(s,0,sizeof *s);s->max_units=max_units;s->name=name;s->numeric_max=numeric_max;
+    memset(s,0,sizeof *s);s->max_units=max_units;s->name=name;s->numeric_max=numeric_max;s->lower=!name;
     if(initial&&strlen(initial)<sizeof s->text&&dm_kbd_units(initial)>=0)
         memcpy(s->text,initial,strlen(initial)+1);
 }
@@ -80,18 +81,31 @@ static inline int dm_kbd_accept(DmLinuxKeyboard *s){
     }
     s->result=1;return 1;
 }
+static inline char dm_kbd_at(const DmLinuxKeyboard *s,int row,int col){
+    // A name keyboard starts on A and preserves the original name restrictions.
+    int page=s->name?3:s->shift?1:s->symbols?2:!s->lower;
+    char c=je_pages[page][10*row+col];
+    return s->name&&!s->shift&&s->lower&&c>='A'&&c<='Z'?(char)(c+('a'-'A')):c;
+}
 static inline char dm_kbd_key(const DmLinuxKeyboard *s){
-    static const char rows[4][11]={"ABCDEFGHIJ","KLMNOPQRST","UVWXYZ-_ .","0123456789"};
-    char c=rows[s->row<4?s->row:0][s->col];
-    return s->lower&&c>='A'&&c<='Z'?(char)(c+('a'-'A')):c;
+    return dm_kbd_at(s,s->row<4?s->row:0,s->col);
 }
 static inline void dm_kbd_press(DmLinuxKeyboard *s,uint64_t edge){
     if(edge&2){s->result=-1;return;}
     if(edge&(1ull<<10)){dm_kbd_accept(s);return;}
     if(edge&4)dm_kbd_backspace(s);
-    if(edge&(8|1ull<<11))s->lower=!s->lower;
-    if(edge&(1ull<<12))s->col=(s->col+DM_KBD_COLS-1)%DM_KBD_COLS;
-    if(edge&(1ull<<14))s->col=(s->col+1)%DM_KBD_COLS;
+    if(edge&(1ull<<11|1ull<<6) || (s->name&&(edge&8)))s->lower=!s->lower;
+    if(!s->name&&s->numeric_max<0){
+        if(edge&8)dm_kbd_append(s," ");
+        if(edge&(1ull<<7)){
+            s->symbols=!s->symbols;
+            if(s->symbols && s->col<JE_PHONE_COLS){s->row=0;s->col+=JE_PHONE_COLS;}
+        }
+    }
+    if(edge&(1ull<<8)){s->row=0;s->col=0;s->symbols=!s->name&&s->numeric_max<0;}
+    int focus=(s->row%4)*10+s->col;
+    if(edge&(1ull<<12))s->col=je_left[focus]%10;
+    if(edge&(1ull<<14))s->col=je_right[focus]%10;
     if(edge&(1ull<<13))s->row=(s->row+DM_KBD_ROWS-1)%DM_KBD_ROWS;
     if(edge&(1ull<<15))s->row=(s->row+1)%DM_KBD_ROWS;
     if(edge&1){

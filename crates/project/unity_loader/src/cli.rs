@@ -1,21 +1,13 @@
 //! INPUT:  CLI arguments, a native kit and Host Config
 //! OUTPUT:  native lifecycle diagnostics and ExitCode
-//! POS:    shared CLI body for rudroid-unity-loader and rudroid-loader
-//! rudroid-unity-loader / rudroid-loader CLI (ticket 44).
+//! POS:    shared CLI body for rudroid and rudroid-loader
+//! rudroid / rudroid-loader CLI.
 //!
-//! - **run** (default): install the Host Config for every plugin getter,
-//!   bring up the capability kit through the three phases, map the guest SOs
-//!   from `[paths].game_files` and run the Unity profile lifecycle
-//!   (prepare → bootstrap → run, ticket 53). Any missing key/directory/SO,
-//!   missing required guest function, wrong JNI return or failed phase
-//!   exits non-zero naming the reason — a successful guest map without a
-//!   real lifecycle is never a game start.
-//! - **check** (`--check`, opt-in): descriptor load + topology validation
-//!   only. Phases and guest bring-up do not run; the banner says so, so a
-//!   check pass can never be presented as a game start.
-//!
-//! `RUDROID_SKIP_GUEST=1` downgrades a run to a plugin/phase smoke: it prints an
-//! explicit SKIPPED banner and never counts as startup acceptance.
+//! Install the Host Config for every plugin getter, bring up the capability
+//! kit through the three phases, map the guest SOs from `[paths].game_files`
+//! and run the engine profile lifecycle (prepare → bootstrap → run). Any
+//! missing key/directory/SO, missing required guest function, wrong JNI return
+//! or failed phase exits non-zero naming the reason.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::path::PathBuf;
@@ -27,65 +19,95 @@ use rudroid_unity_loader::{
 };
 
 const USAGE: &str =
-    "usage: rudroid-unity-loader <deploy_dir> [--graphics-features | --probe-vulkan | --config <host-config.toml> [--check]]";
+    "usage: rudroid <config.toml>\n       rudroid <deploy_dir> [--graphics-features | --probe-vulkan | --check-shader-cache | --precompile-shaders | --config <host-config.toml>] [--corpus <corpus.rshc>]";
 
 struct Args {
     deploy_dir: PathBuf,
     config_path: Option<PathBuf>,
-    check: bool,
+    corpus_path: Option<PathBuf>,
     graphics_features: bool,
     probe_vulkan: bool,
+    check_shader_cache: bool,
+    precompile_shaders: bool,
 }
 
 fn parse_args() -> Option<Args> {
-    // Existing ports invoke unityloader <config>. Keep their entry/resources intact;
-    // the matching Rust capabilities live in the adjacent rudroid.runtime directory.
+    // Both installed and development binaries have the same name. A directory
+    // is an explicit kit, while a single config file uses the kit beside the executable.
     let executable = std::env::current_exe().ok()?;
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    if executable.file_name().is_some_and(|name|name=="unityloader")
-        && (raw == ["--graphics-features"] || raw == ["--probe-vulkan"]) {
-        return Some(Args { deploy_dir: executable.parent()?.join("rudroid.runtime"), config_path: None,
-            check: false, graphics_features: raw[0]=="--graphics-features", probe_vulkan:raw[0]=="--probe-vulkan" });
-    }
-    if executable.file_name().is_some_and(|name| name == "unityloader")
-        && (raw.len()==1 || (raw.len()==2 && raw[1]=="--check"))
-        && !raw[0].starts_with('-') {
-        return Some(Args { deploy_dir: executable.parent()?.join("rudroid.runtime"),
-            config_path:Some(PathBuf::from(&raw[0])), check:raw.len()==2, graphics_features: false, probe_vulkan:false });
+    if let [arg] = raw.as_slice() {
+        let graphics_features = arg == "--graphics-features";
+        let probe_vulkan = arg == "--probe-vulkan";
+        let deploy_dir = executable.parent()?.join("rudroid.runtime");
+        let config = !arg.starts_with('-') && !PathBuf::from(arg).is_dir()
+            && (arg.ends_with(".toml") || PathBuf::from(arg).is_file());
+        if config || ((graphics_features || probe_vulkan) && deploy_dir.is_dir()) {
+            return Some(Args {
+                deploy_dir,
+                config_path: config.then(|| PathBuf::from(arg)),
+                corpus_path: None,
+                graphics_features,
+                probe_vulkan,
+                check_shader_cache: false,
+                precompile_shaders: false,
+            });
+        }
     }
     let mut deploy_dir: Option<PathBuf> = None;
     let mut config_path: Option<PathBuf> = None;
-    let mut check = false;
+    let mut corpus_path: Option<PathBuf> = None;
     let mut graphics_features = false;
     let mut probe_vulkan = false;
-    let mut args = std::env::args().skip(1);
+    let mut check_shader_cache = false;
+    let mut precompile_shaders = false;
+    let mut args = raw.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => match args.next() {
                 Some(path) => config_path = Some(PathBuf::from(path)),
                 None => return None,
             },
-            "--check" => check = true,
+            "--corpus" => match args.next() {
+                Some(path) => corpus_path = Some(PathBuf::from(path)),
+                None => return None,
+            },
             "--graphics-features" => graphics_features = true,
             "--probe-vulkan" => probe_vulkan = true,
+            "--check-shader-cache" => check_shader_cache = true,
+            "--precompile-shaders" => precompile_shaders = true,
             other if other.starts_with('-') => return None,
             other if deploy_dir.is_none() => deploy_dir = Some(PathBuf::from(other)),
             _ => return None,
         }
     }
+    let deploy_dir = match deploy_dir {
+        Some(dir) => dir,
+        None if check_shader_cache || precompile_shaders => {
+            let beside = executable.parent()?.join("rudroid.runtime");
+            if beside.is_dir() {
+                beside
+            } else {
+                return None;
+            }
+        }
+        None => return None,
+    };
     Some(Args {
-        deploy_dir: deploy_dir?,
+        deploy_dir,
         config_path,
-        check,
+        corpus_path,
         graphics_features,
         probe_vulkan,
+        check_shader_cache,
+        precompile_shaders,
     })
 }
 
 fn load_config(config_path: Option<&PathBuf>) -> Result<Option<HostConfig>, ExitCode> {
     match config_path {
         Some(path) => HostConfig::from_path(path).map(Some).map_err(|err| {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             ExitCode::FAILURE
         }),
         None => Ok(None),
@@ -97,31 +119,28 @@ pub fn run_cli() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    let mode_count = usize::from(args.graphics_features)
+        + usize::from(args.probe_vulkan)
+        + usize::from(args.check_shader_cache)
+        + usize::from(args.precompile_shaders);
+    if mode_count > 1 {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
     if args.graphics_features || args.probe_vulkan {
-        if args.check || args.config_path.is_some() || (args.graphics_features && args.probe_vulkan) {
+        if args.config_path.is_some() || args.corpus_path.is_some() {
             eprintln!("{USAGE}"); return ExitCode::from(2);
         }
-        let platform_selection = match rudroid_common::scan_deploy_dir(&args.deploy_dir) {
-            Ok(entries) => {
-                let ids: Vec<String> = if entries.iter().any(|e| e.stem == "platform_sdl_runtime") {
-                    vec!["platform_sdl_runtime".into()]
-                } else {
-                    entries
-                        .into_iter()
-                        .filter(|e| e.stem.starts_with("platform_"))
-                        .map(|e| e.stem)
-                        .collect()
-                };
-                Selection::Allowlist(ids)
-            }
+        let platform_selection = match platform_only_selection(&args.deploy_dir) {
+            Ok(selection) => selection,
             Err(error) => {
-                rudroid_common::error!("rudroid-unity-loader: {error}");
+                rudroid_common::error!("rudroid: {error}");
                 return ExitCode::FAILURE;
             }
         };
         let capabilities = match load_cli_kit(&args.deploy_dir, &platform_selection) {
             Ok(value) => value,
-            Err(error) => { rudroid_common::error!("rudroid-unity-loader: {error}"); return ExitCode::FAILURE; }
+            Err(error) => { rudroid_common::error!("rudroid: {error}"); return ExitCode::FAILURE; }
         };
         if args.probe_vulkan {
             return match rudroid_unity_loader::probe_vulkan(&capabilities) {
@@ -135,7 +154,102 @@ pub fn run_cli() -> ExitCode {
         }
         return match rudroid_unity_loader::graphics_feature_tokens(&capabilities) {
             Ok(tokens) => { println!("{tokens}"); ExitCode::SUCCESS },
-            Err(error) => { rudroid_common::error!("rudroid-unity-loader: {error}"); ExitCode::FAILURE },
+            Err(error) => { rudroid_common::error!("rudroid: {error}"); ExitCode::FAILURE },
+        };
+    }
+    if args.check_shader_cache || args.precompile_shaders {
+        let Some(config_path) = args.config_path.as_ref() else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        let mut config = match load_config(Some(config_path)) {
+            Ok(Some(config)) => config,
+            Ok(None) => return ExitCode::from(2),
+            Err(code) => return code,
+        };
+        if let Some(root) = config.paths().game_files.map(PathBuf::from).filter(|p| p.is_dir()) {
+            if let Ok(canonical) = root.canonicalize() {
+                if let Err(error) = config.bind_game_paths(&canonical) {
+                    rudroid_common::error!("rudroid: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        let base_dir = config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let resolve = |raw: PathBuf| {
+            if raw.is_absolute() {
+                raw
+            } else {
+                base_dir.join(raw)
+            }
+        };
+        let cache_root = config
+            .get_string("gpu.shaderCacheDir", "")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                config
+                    .paths()
+                    .android_cache
+                    .map(|p| PathBuf::from(p).join("rudroid-shader-cache"))
+            })
+            .map(resolve);
+        let Some(cache_root) = cache_root else {
+            rudroid_common::error!(
+                "[SHADER-CACHE] neither gpu.shaderCacheDir nor paths.android_cache is set"
+            );
+            return ExitCode::FAILURE;
+        };
+        let corpus_path = args
+            .corpus_path
+            .or_else(|| {
+                config
+                    .get_string("gpu.shaderCorpusPath", "")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+            .map(resolve)
+            .unwrap_or_else(|| cache_root.join("corpus.rshc"));
+        let platform_selection = match platform_only_selection(&args.deploy_dir) {
+            Ok(selection) => selection,
+            Err(error) => {
+                rudroid_common::error!("[SHADER-CACHE] {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let capabilities = match load_cli_kit(&args.deploy_dir, &platform_selection) {
+            Ok(value) => value,
+            Err(error) => {
+                rudroid_common::error!("[SHADER-CACHE] {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match rudroid_unity_loader::run_shader_cache(
+            &capabilities,
+            &config,
+            &cache_root,
+            &corpus_path,
+            args.check_shader_cache,
+        ) {
+            Ok(report) => {
+                if !args.check_shader_cache
+                    && report.status == rudroid_common::sdl_abi::SHADER_CACHE_STATUS_OK
+                {
+                    println!(
+                        "SHADER_CACHE_DONE total={} compiled={} cached={} failed={}",
+                        report.total, report.compiled, report.cached, report.failed
+                    );
+                }
+                ExitCode::from(report.status.clamp(0, 255) as u8)
+            }
+            Err(error) => {
+                rudroid_common::error!("[SHADER-CACHE] {error}");
+                ExitCode::FAILURE
+            }
         };
     }
     let config = match load_config(args.config_path.as_ref()) {
@@ -145,29 +259,23 @@ pub fn run_cli() -> ExitCode {
 
     if let Some(config) = &config {
         if let Err(err) = config.render_dimensions() {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             return ExitCode::FAILURE;
         }
         if let Err(err) = config.memory_policy() {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             return ExitCode::FAILURE;
         }
         // Engine-specific HostConfig checks (Unity startup / Mono) run through
-        // EngineProfile::validate_config after register-JNI in run mode.
-        // --check validates kit topology and generic config only.
-    }
-
-    if args.check {
-        return check_only(&args.deploy_dir, config.as_ref());
+        // EngineProfile::validate_config after register-JNI.
     }
 
     // Run mode boots a guest: without a Host Config there is nothing to
     // bring up (guest paths, plugin getters and the package gate read it).
     let Some(mut config) = config else {
         rudroid_common::error!(
-            "rudroid-unity-loader: run mode requires --config \
-             (guest paths and plugin config getters read it); \
-             pass --check for descriptor validation only"
+            "rudroid: run mode requires --config \
+             (guest paths and plugin config getters read it)"
         );
         return ExitCode::FAILURE;
     };
@@ -175,34 +283,30 @@ pub fn run_cli() -> ExitCode {
     // The C host changes cwd to game_files before native constructors and
     // JNI preparation. Keep deployed-library and game-root paths absolute
     // so relative CLI inputs cannot become gamedata/gamedata after chdir.
-    // Missing roots retain the existing ordered phase/guest diagnostics;
-    // check mode and explicit phase-only smoke never change cwd.
-    let skip_guest = std::env::var("RUDROID_SKIP_GUEST").is_ok_and(|v| v == "1" || v == "true");
-    if !skip_guest {
-        if let Some(root) = config.paths().game_files.map(PathBuf::from).filter(|p| p.is_dir()) {
-            let setup = || -> std::io::Result<(PathBuf, PathBuf)> {
-                let cwd = std::env::current_dir()?;
-                let deploy = if args.deploy_dir.is_absolute() { args.deploy_dir.clone() } else { cwd.join(&args.deploy_dir) };
-                Ok((deploy, root.canonicalize()?))
-            };
-            let (deploy, root) = match setup() {
-                Ok(paths) => paths,
-                Err(error) => { rudroid_common::error!("rudroid-unity-loader: game working directory: {error}"); return ExitCode::FAILURE; }
-            };
-            let Some(value) = root.to_str() else {
-                rudroid_common::error!("rudroid-unity-loader: paths.game_files must resolve to a UTF-8 path");
-                return ExitCode::FAILURE;
-            };
-            if !config.set_string("paths.game_files", value) {
-                rudroid_common::error!("rudroid-unity-loader: failed to store canonical paths.game_files");
-                return ExitCode::FAILURE;
-            }
-            if let Err(error) = std::env::set_current_dir(&root) {
-                rudroid_common::error!("rudroid-unity-loader: cannot enter paths.game_files: {error}");
-                return ExitCode::FAILURE;
-            }
-            args.deploy_dir = deploy;
-            rudroid_common::diagnostic!("[PATHS] game working directory: {}", root.display());
+    if let Some(root) = config.paths().game_files.map(PathBuf::from).filter(|p| p.is_dir()) {
+        let setup = || -> std::io::Result<(PathBuf, PathBuf)> {
+            let cwd = std::env::current_dir()?;
+            let deploy = if args.deploy_dir.is_absolute() { args.deploy_dir.clone() } else { cwd.join(&args.deploy_dir) };
+            Ok((deploy, root.canonicalize()?))
+        };
+        let (deploy, root) = match setup() {
+            Ok(paths) => paths,
+            Err(error) => { rudroid_common::error!("rudroid: game working directory: {error}"); return ExitCode::FAILURE; }
+        };
+        if let Err(error) = config.bind_game_paths(&root) {
+            rudroid_common::error!("rudroid: {error}");
+            return ExitCode::FAILURE;
+        }
+        if let Err(error) = std::env::set_current_dir(&root) {
+            rudroid_common::error!("rudroid: cannot enter paths.game_files: {error}");
+            return ExitCode::FAILURE;
+        }
+        args.deploy_dir = deploy;
+        rudroid_common::diagnostic!("[PATHS] game working directory: {}", root.display());
+        if rudroid_common::logging::diagnostics_enabled() {
+            let paths = config.paths();
+            rudroid_common::diagnostic!("[PATHS] OBB={:?} sources={:?} files={:?} external={:?}",
+                paths.android_obb_dirs, paths.android_source_dirs, paths.android_files, paths.android_external_files);
         }
     }
 
@@ -210,7 +314,7 @@ pub fn run_cli() -> ExitCode {
     // (ticket 44: the review probe read the fallback because this was never
     // wired).
     if let Err(err) = host_api::install_config(Some(config.clone())) {
-        rudroid_common::error!("rudroid-unity-loader: {err}");
+        rudroid_common::error!("rudroid: {err}");
         return ExitCode::FAILURE;
     }
     let memory = host_api::memory_policy();
@@ -223,14 +327,14 @@ pub fn run_cli() -> ExitCode {
     let selection = match Selection::from_config(&config) {
         Ok(selection) => selection,
         Err(err) => {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             return ExitCode::FAILURE;
         }
     };
     let capabilities = match load_cli_kit(&args.deploy_dir, &selection) {
         Ok(capabilities) => capabilities,
         Err(err) => {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -238,32 +342,21 @@ pub fn run_cli() -> ExitCode {
     let capabilities = match bring_up(capabilities, package.as_deref()) {
         Ok(ok) => ok,
         Err(err) => {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             return ExitCode::FAILURE;
         }
     };
-    if skip_guest || rudroid_common::logging::diagnostics_enabled() { print_descriptors(&capabilities); }
+    if rudroid_common::logging::diagnostics_enabled() { print_descriptors(&capabilities); }
 
     if let Some(profile) = runtime::registered_profile() {
         if let Some(validate) = profile.validate_config {
             if validate(Some(host_api::table())) != 0 {
                 rudroid_common::error!(
-                    "rudroid-unity-loader: engine profile validate_config refused the Host Config"
+                    "rudroid: engine profile validate_config refused the Host Config"
                 );
                 return ExitCode::FAILURE;
             }
         }
-    }
-
-    // Skip smoke before any guest requirement is evaluated: a config without
-    // guest paths still smokes the plugin phases.
-    if skip_guest {
-        println!(
-            "result=skipped guest=skipped capabilities={} \
-             (RUDROID_SKIP_GUEST set: plugin/phase smoke only, NOT a game start)",
-            capabilities.len()
-        );
-        return ExitCode::SUCCESS;
     }
 
     // JNI_OnLoad/bootstrap can start services before initJni. Ordinary early
@@ -276,14 +369,14 @@ pub fn run_cli() -> ExitCode {
     // The selected platform adapter creates/validates the host session before
     // guest code runs. Native display details stay out of the boot sequence.
     if let Err(err) = rudroid_unity_loader::host_platform::bring_up_host_session(&capabilities, &config) {
-        rudroid_common::error!("rudroid-unity-loader: {err}");
+        rudroid_common::error!("rudroid: {err}");
         return ExitCode::FAILURE;
     }
 
     let plan = match GuestPlan::from_config(&config) {
         Ok(plan) => plan,
         Err(err) => {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -295,7 +388,7 @@ pub fn run_cli() -> ExitCode {
     // never registered, or fails any phase exits non-zero naming the stage —
     // the engine is never reported started on a stub.
     if let Err(err) = runtime::prepare_engine_runtime(&capabilities) {
-        rudroid_common::error!("rudroid-unity-loader: {err}");
+        rudroid_common::error!("rudroid: {err}");
         return ExitCode::FAILURE;
     }
     // Even a partial map/JNI_OnLoad can register process finalizers. After
@@ -304,7 +397,7 @@ pub fn run_cli() -> ExitCode {
     let events = match bring_up_cli_guest(&capabilities, &plan, || services.guest_entered = true) {
         Ok(events) => events,
         Err(err) => {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -319,13 +412,13 @@ pub fn run_cli() -> ExitCode {
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "lib/arm64-v8a".to_owned());
     if let Err(err) = runtime::bootstrap_engine_runtime(&capabilities, &native_lib_dir) {
-        rudroid_common::error!("rudroid-unity-loader: {err}");
+        rudroid_common::error!("rudroid: {err}");
         return ExitCode::FAILURE;
     }
     let completion = match runtime::run_engine_runtime(&capabilities) {
         Ok(completion) => completion,
         Err(err) => {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
+            rudroid_common::error!("rudroid: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -364,54 +457,9 @@ impl Drop for CoreServicesCleanup<'_> {
     }
 }
 
-/// `--check`: load descriptors and validate topology only. Phases and the
-/// guest never run here, and the banner says so explicitly.
-fn check_only(deploy_dir: &PathBuf, config: Option<&HostConfig>) -> ExitCode {
-    let selection = match config.map(Selection::from_config) {
-        Some(Ok(selection)) => selection,
-        Some(Err(err)) => {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
-            return ExitCode::FAILURE;
-        }
-        None => Selection::All,
-    };
-    let capabilities = match load_cli_kit(deploy_dir, &selection) {
-        Ok(capabilities) => capabilities,
-        Err(err) => {
-            rudroid_common::error!("rudroid-unity-loader: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let package = config.and_then(|c| c.package().package_name);
-    let descriptors: Vec<_> = capabilities.iter().map(|c| c.descriptor.clone()).collect();
-    let order =
-        match rudroid_unity_loader::validate::validate_and_sort(&descriptors, package.as_deref())
-        {
-            Ok(order) => order,
-            Err(diagnostic) => {
-                rudroid_common::error!("rudroid-unity-loader: {}", diagnostic.to_json());
-                return ExitCode::FAILURE;
-            }
-        };
-    // The loader pins handles for process life; keep them open.
-    std::mem::forget(capabilities);
-    print_descriptors_in_order(&order);
-    println!(
-        "result=check-only capabilities={} guest=not-started (--check validates descriptors only)",
-        order.len()
-    );
-    ExitCode::SUCCESS
-}
-
 fn print_descriptors(capabilities: &[rudroid_unity_loader::LoadedCapability]) {
     for capability in capabilities {
         print_descriptor(&capability.descriptor);
-    }
-}
-
-fn print_descriptors_in_order(descriptors: &[rudroid_unity_loader::DescriptorInfo]) {
-    for descriptor in descriptors {
-        print_descriptor(descriptor);
     }
 }
 
@@ -424,6 +472,20 @@ fn print_descriptor(d: &rudroid_unity_loader::DescriptorInfo) {
         print!(" requires={}", d.required_plugins.join(","));
     }
     println!();
+}
+
+fn platform_only_selection(deploy_dir: &std::path::Path) -> Result<Selection, String> {
+    let entries = rudroid_common::scan_deploy_dir(deploy_dir).map_err(|e| e.to_string())?;
+    let ids: Vec<String> = if entries.iter().any(|e| e.stem == "platform_sdl_runtime") {
+        vec!["platform_sdl_runtime".into()]
+    } else {
+        entries
+            .into_iter()
+            .filter(|e| e.stem.starts_with("platform_"))
+            .map(|e| e.stem)
+            .collect()
+    };
+    Ok(Selection::Allowlist(ids))
 }
 
 fn load_cli_kit(

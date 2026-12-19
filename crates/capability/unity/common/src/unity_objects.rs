@@ -68,6 +68,13 @@ impl BehaviourPruner {
     /// Enumerate through System.Array methods and disable the chosen Behaviour subclass.
     /// No reference is retained after returning, including cancellation or managed failure.
     pub fn disable(&self, class: Class, cancelled: impl Fn() -> bool) -> Result<usize, &'static str> {
+        self.visit(class, &cancelled, |object| self.disable_object(object, self.set_enabled, &cancelled))
+    }
+
+    /// Visit only live rooted instances on the attached owner thread. Do not
+    /// retain an object across frames, including inactive scene transitions.
+    pub fn visit(&self, class: Class, cancelled: impl Fn() -> bool,
+                 mut visitor: impl FnMut(&GcRoot) -> Result<(), &'static str>) -> Result<usize, &'static str> {
         self.running(&cancelled)?;
         if !self.api.derives_from(class, self.behaviour) { return Err("target is not a Behaviour subclass"); }
         let type_root = self.reflection_type(class, &cancelled)?;
@@ -77,14 +84,14 @@ impl BehaviourPruner {
             .map_err(|()| "object enumeration threw")?;
         let objects = self.array_root(objects, &cancelled)?;
         let count = self.array_length(&objects, &cancelled)?;
-        let mut disabled = 0;
+        let mut visited = 0;
         for index in 0..count {
             let Some(object) = self.array_element(&objects, index, &cancelled)? else { continue; };
             self.verify_class(&object, class)?;
-            self.disable_object(&object, self.set_enabled, &cancelled)?;
-            disabled += 1;
+            visitor(&object)?;
+            visited += 1;
         }
-        Ok(disabled)
+        Ok(visited)
     }
 
     fn reflection_type(&self, class: Class, cancelled: &impl Fn()->bool) -> Result<GcRoot, &'static str> {

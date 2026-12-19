@@ -1,11 +1,13 @@
 # Unity 主机工具
 
-本目录是**离线主机工具**的唯一实现区。仓库内全部可执行入口（含构建脚本与
-运行时调试开关）的登记与选用规则见 [TOOLING](../docs/TOOLING.md)；新增 CLI
-前先查该表，勿平行再挂一套转换/审计命令。
+本目录包含离线 Unity 资源制备（`unity_assets.py`）、桌面 Unity 移植准备（`unity_port.py`）与快速适配离线 SDK（`rudroid_sdk.py`，含 `inspect` / `plugin check` / `profile`，用法见 [sdk/README.md](../sdk/README.md)）；只读资源/PCK 审计收口于 `unity_assets.py inspect {unity|pck}`。
+Unity Web Player 3.x 的只读盘点与程序集扫描见 `legacy_unity/`（实验基线，不改默认制备路径）。
+
+本地视频的可选插件及受校验的 `unity_video.py` 播放器制备边界见[媒体插件](../crates/capability/android/media/README.md)。
 
 - [一次生成 Unity 游戏资源](#一次生成-unity-游戏资源)
 - [桌面 Unity 移植准备](#桌面-unity-移植准备)
+- [Legacy Unity Web Player 基线](#legacy-unity-web-player-基线)
 
 ## 一次生成 Unity 游戏资源
 
@@ -30,7 +32,7 @@
 没有证明稳定提帧；1/2 GiB 硬件、其他游戏的完整转换和长时间游玩尚未验收。
 丝之歌另有定点 mip 修复的关卡试验，不能扩大为全部修复贴图均已显示。
 为保留原资源布局，输出文件可能变大，纹理载荷减少不等于运行内存同比减少。
-实测和已知失败见[性能决策](../crates/docs/PERFORMANCE-AUDIT.md#离线纹理转换实测)。
+实测和已知失败见[运行策略与性能决策](../crates/docs/RUNTIME-AND-PERF.md)。
 
 一次命令内部完成检查、策略选择、编码、画质回退和输出校验。画质不通过时自动尝试
 更细的分块，仍不通过就保留原图。字体、数据/HDR/CPU 可读纹理保持原样，保留尺寸
@@ -55,16 +57,51 @@ python3 -m venv .venv-unity
 .venv-unity/bin/python -m pip install -r tools/unity_astc/requirements.txt
 ```
 
-只读审计和旧 mip 尾层定点修复保留为开发工具，不属于用户执行步骤。
+只读审计经 `unity_assets.py inspect unity` / `unity_assets.py inspect pck` 触发，旧 mip 尾层定点修复保留为开发工具，不属于用户执行步骤。
+
+`unity_assets.py inspect unity ROOT --dependencies --output REPORT.json` 额外扫描静态 PPtr、预加载表与序列化字节一致的 Shader。报告必须在输入目录外。独立场景 levelN 和内建资源也参与扫描。仅明确不可读的纹理进入原始格式转 ASTC 的估算。脚本类型树读取失败或引用未解析时返回 partial 和非零退出码，检查 `dependencies.failed_objects`、`header_only` 和 `unresolved_by_file`。脚本自定义字段不可读时仅恢复公共头，按文件统计 `m_Script` 引用（`script_references_by_file`），不代表同时活跃的组件数。同名外部文件不猜测。零条其他入边不排除动态加载，不能据此删除资源或估算常驻内存。
 Windows IL2CPP 游戏逻辑恢复也属于独立的游戏适配，资源转换不会补全缺失逻辑。
 
 编码与质量算法源自 Bogodroid 的 `astc_retier.py` / `analyze_plan.py`，现已删去旧预算
 模型、多套 CLI、流重排和透明化选项。这些维护者自有工具采用根 `LICENSE` 的
 非商业源码共享协议；第三方依赖保留原授权，范围见根 `NOTICE`。
 
+### 只读检查场景音频和图集引用
+
+在资源树外写入 JSON。下面模拟前两个场景常驻，默认不假设场景常驻。
+
+```sh
+.venv-unity/bin/python tools/unity_astc/audit_game_assets.py "$DATA" \
+  --dependencies --resident-scenes 2 --min-seconds 2 --output "$REPORT"
+```
+
+- `dependencies.scene_audio` 按目录配对 levelN、sharedassetsN.assets，合并场景的 PreloadData 引用并按对象去重。PCM16 只估算加载时解码的音频。候选为达到时长门槛的 Vorbis，按解码体积降序排列。各场景有交集，不能相加。未归属片段、动态加载、解码开销和混音 CPU 需另查。
+- `dependencies.sprite_texture_refs` 区分图集条目、Sprite 渲染数据及其他直接使用者。按容器、序列化文件和 PathID 回查纹理。跨文件引用、额外材质、独立 Alpha 或脚本访问均需核查。此检查不修改图集、坐标或加载模式。
+- 解析不完整时保留报告并返回非零状态。即使静态引用全部可解析，也不能据此证明运行时安全。
+
+## Legacy Unity Web Player 基线
+
+`tools/legacy_unity` 提供 UnityWeb 解包、对象清单、跨文件 PPtr 引用索引，以及 Managed 程序集的静态 API 兼容扫描。依赖见 `tools/legacy_unity/requirements.txt`（复用 `.venv-unity` 时可追加安装 `dnfile`）。不读取或提交游戏资源；报告写到调用方指定目录。
+
+```sh
+.venv-unity/bin/python -m tools.legacy_unity unpack "$GAME.unity3d" --out "$OUT_DATA"
+.venv-unity/bin/python -m tools.legacy_unity inventory "$GAME.unity3d" --out inventory.json
+.venv-unity/bin/python -m tools.legacy_unity refs "$OUT_DATA" --out refs.json
+.venv-unity/bin/python -m tools.legacy_unity managed "$OUT_DATA/Managed" --out managed.json
+.venv-unity/bin/python -m tools.legacy_unity export-scene "$OUT_DATA" --level level1 --out "$SCENE_OUT"
+```
+
+`export-scene` 写出层级、相机、材质摘要和 OBJ 网格试件（含 Combined Mesh）用于离线结构检查。`unity default resources` 只记账，不伪造内建资源。不把旧包冒充成 Unity 6 SerializedFile。Web Player 运行适配统一由 `crates/project/unity_loader_web/` 承接。
+
+`--payload-offset` 可覆盖自动探测的 LZMA 起点。合成测试不依赖私有样本：
+
+```sh
+.venv-unity/bin/python -m unittest discover -s tools/legacy_unity/tests -v
+```
+
 ## 桌面 Unity 移植准备
 
-`unity_port.py check` 在开发机上识别游戏的来源平台、Unity 版本和脚本后端。对于桌面 Mono 游戏，用 `prepare` 制备数据，再用掌机上的 `unityloader` 启动。
+`unity_port.py check` 在开发机上识别游戏的来源平台、Unity 版本和脚本后端。对于桌面 Mono 游戏，用 `prepare` 制备数据，再用掌机上的 `rudroid` 启动。
 检查与制备复用固定版本的 PortMaster-Unity 工具，需要 Python 3.11+。
 在所用的 Python 虚拟环境中安装上游源码 `convert/requirements.txt` 的依赖。
 用 `--source PATH` 或环境变量 `PMUNITY_SOURCE` 选择源码，`--source` 优先。
@@ -88,40 +125,41 @@ python tools/unity_port.py check "$GAME" --json
 
 ### 来源游戏、路线与掌机运行时
 
-`new --route` 选择制包模板。Rudroid 的掌机运行入口是 `unityloader <config.toml>`，已验证的输入和设备列在最后一栏。
+`new --route` 选择制包模板。Rudroid 的掌机运行入口是 `rudroid <config.toml>`，已验证的输入和设备列在最后一栏。
 
 | 来源游戏 | `new --route` | 制备和运行方式 | Rudroid 真机验证范围 |
 |---|---|---|---|
 | A · Linux / macOS 桌面 Mono | `android` | 转换游戏数据，使用 ARMv7 Android Player。掌机固件需要 32 位用户态。 | ARM32 路径尚未验收。 |
 | B · 仅 Windows 桌面 Mono | `android` | 与 A 共用 ARMv7 模板。受支持的 D3D11 着色器需转为 GLES，Unity 2021.2 及以后的构建还需匹配的 Unix 类库。 | 尚无此路线的真机验收。 |
 | C · 含完整托管程序集的桌面 Mono | `il2cpp-arm64` | 使用匹配的 Unity 工具链，在制作者电脑或掌机安装阶段编译为 ARM64 IL2CPP。 | 由此路线生成的 Player、metadata、原生插件及游戏流程仍待验收。 |
-| D · 游戏自带 Android APK / XAPK / AAB | `apk` | 整理 base、split、ABI 库和资源。对于已制备的 ARM64 IL2CPP 游戏，`unityloader` 加载配套 Player、游戏原生库和 metadata。 | [按游戏构建和设备记录的原生验收结果](../crates/docs/ACCEPTANCE.md)。其他 ABI 与容器入口分别验证。 |
+| D · 游戏自带 Android APK / XAPK / AAB | `apk` | 整理 base、split、ABI 库和资源。对于已制备的 ARM64 IL2CPP 游戏，`rudroid` 加载配套 Player、游戏原生库和 metadata。 | [按游戏构建和设备记录的原生验收结果](../crates/docs/SUPPORT.md)。其他 ABI 与容器入口分别验证。 |
 | E · Linux x86-64 Mono 或 IL2CPP | `box64` | Box64 转译原版 Linux Player。 | 外部执行路线，单独验证。 |
-| F · 桌面 Mono，目标为 ARM64 Mono JIT | `mono-arm64` | Rudroid 可用 `prepare` 制备数据，保留游戏 DLL。掌机用 `unityloader` 启用 `unity_mono`，加载匹配的 Player、桥和 JIT。 | KTC 的 Linux 构建已在 MiniLoong 验证首岛骑行、音频、存档和读档。[原生 Mono 配置](../crates/docs/UNITY-MONO.md) |
+| F · 桌面 Mono，目标为 ARM64 Mono JIT | `mono-arm64` | Rudroid 可用 `prepare` 制备数据，保留游戏 DLL。掌机用 `rudroid` 启用 `unity_mono`，加载匹配的 Player、桥和 JIT。 | KTC 的 Linux 构建已在 MiniLoong 验证首岛骑行、音频、存档和读档。[原生 Mono 配置](../crates/docs/SUPPORT.md#原生-arm64-unity-mono) |
 
 ### 将桌面 Mono 游戏制备为 ARM64 运行数据
 
-`prepare` 把资源转换和 Android 数据打包合为一个主机步骤。它接收原始 `<Game>_Data`、匹配该 Unity 版本的 ARM64 Android Player 目录、上游转换 JSON 和一个新的输出目录。已有 Player 时直接运行第二条命令。
+`prepare` 把资源转换和 Android 数据打包合为一个主机步骤。它接收原始 `<Game>_Data`、匹配该 Unity 版本的 ARM64 Android Player 目录、转换配方（`convert.toml` 或上游 `convert.json`）和一个新的输出目录。已有 Player 时直接运行第二条命令。
+
+配方源真相是 `convert.toml`（示例见 [`sdk/examples/convert.toml`](../sdk/examples/convert.toml)）。`convert_recipe` 规范化后写出上游可消费的 `convert.json`，并用 canonical JSON 的 SHA-256 作为 `recipe_hash`；`[prepare]` 表不进入该哈希。配方未写 `steps` 时按上游 convert 默认步骤 `shaders,textures,settings,audio` 补齐；显式 `steps = []` 仍表示不跑转换。工作副本写入 `.rudroid-convert.json`：配方、实际 `--steps`/`--set`、工具身份或原始输入变化时拒绝就地续跑；完整标记还会核对已记录产物。掌机放行不走本 Python 门闩，而由 Launcher Pack 的 `portkit-launcher prepare` 判定。HOOK 主机侧可调用 [`convert_gate.py`](convert_gate.py)（`--dry-run` 只开门闩，必须 `--run-upstream` 才能标完成）。体系对照见 Bogodroid [适配体系](https://github.com/jenny92-tech/Bogodroid/blob/main/docs/rudroid-game-adaptation-system.md)。
 
 ```sh
 python tools/unity_port.py player fetch "$UNITY_VERSION" "$PLAYER" \
   --backend il2cpp --abi arm64-v8a --managed --installer "$INSTALLER"
 python tools/unity_port.py prepare --src "$GAME_DATA" --pkg "$PLAYER" \
-  --config "$CONVERT_CONFIG" --steps shaders,settings,audio,quality \
+  --config "$CONVERT_TOML_OR_JSON" --steps shaders,settings,audio,quality \
   --name MyGame --package com.pmunity.mygame --out "$ANDROID_OUT"
 ```
 
 `--steps` 和 `--set` 由标题配方决定。若游戏需要替换个别程序集，先准备好对应 DLL，再重复传入 `--managed-file`。转制工具在工作副本上运行 `convert`，然后执行 `android-data --mono64 --pack all`。输出的 `zip/android_package.json` 描述 APK 和可能生成的 OBB，供下一步配置运行时使用。
 
-每次制备使用新的工作副本。上游的转换进度记录按步骤名和文件路径续跑，更换源文件或配方后沿用旧记录会跳过需要重做的转换。保留转换日志中的 shader、原生插件等兼容性提示，按游戏场景验收画面与行为。
+每次制备使用新的工作副本，失败不发布输出目录。不要对已转树只删日志重压；换配方或换源应从原始输入重建。保留转换日志中的 shader、原生插件等兼容性提示，按游戏场景验收画面与行为。
 
 ### 为 ARM64 Mono 端口选择 Rudroid loader
 
-在原生运行配置的 `[plugins].enabled` 中加入 `unity_mono`，在 `[unity.mono]` 中指定匹配的桥、JIT、Managed 目录和清单。完整配置见[原生 Mono Runtime](../crates/docs/UNITY-MONO.md)。
+在原生运行配置的 `[plugins].enabled` 中加入 `unity_mono`，在 `[unity.mono]` 中指定匹配的桥、JIT、Managed 目录和清单。完整配置见[原生 Mono 配置](../crates/docs/SUPPORT.md#原生-arm64-unity-mono)。
 
 ```sh
-unityloader "$CONFIG_TOML" --check
-unityloader "$CONFIG_TOML"
+rudroid "$CONFIG_TOML"
 ```
 
 另需制作上游格式的发行包时，`routes` 列出模板，`new --route` 生成端口目录，`package` 生成发行包。各模板的输入和依赖见[上游制包说明](https://github.com/wild1walker/portmaster-unity/blob/7f617e282953f8981ca4a38537277a8a9983ff90/docs/porting.md)。

@@ -33,7 +33,8 @@ static CONFIG: OnceLock<Config> = OnceLock::new();
 static API: Mutex<Option<Il2cpp>> = Mutex::new(None);
 static STOPPED: AtomicBool = AtomicBool::new(false);
 static READY: AtomicBool = AtomicBool::new(false);
-static OWNER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+static OWNER: rudroid_unity_common::gamepatch_support::OwnerThread =
+    rudroid_unity_common::gamepatch_support::OwnerThread::new();
 
 fn log(message: &str) {
     if let Some(host) = HOST.get() {
@@ -376,13 +377,6 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
-struct BusyGuard;
-impl Drop for BusyGuard {
-    fn drop(&mut self) {
-        BUSY.with(|busy| busy.set(false));
-    }
-}
-
 fn stop_controller(slot: Slot) -> Slot {
     if let Slot::Active(controller) = &slot {
         log(&format!(
@@ -421,60 +415,50 @@ extern "C" fn lifecycle(event: Option<&RudroidModuleEvent>, _user: *mut c_void) 
         }
         Some(ModuleKind::Il2cppReady) => READY.store(true, Ordering::Release),
         Some(ModuleKind::UnityMaintenance | ModuleKind::UnityStopping) => {
-            let current = std::thread::current().id();
-            {
-                let mut owner = OWNER.lock().unwrap_or_else(|p| p.into_inner());
-                if owner.is_some_and(|id| id != current) {
-                    return;
-                }
-                if owner.is_none() {
-                    *owner = Some(current);
-                }
+            if !OWNER.claim_or_match() {
+                return;
             }
             if event.kind == ModuleKind::UnityStopping as u32 {
                 // Stop is never discarded by the recursion guard. An in-flight
                 // callback sees cancellation after its current guest call.
                 STOPPED.store(true, Ordering::Release);
             }
-            BUSY.with(|busy| {
-                if busy.replace(true) {
-                    return;
-                }
-                let _busy = BusyGuard;
-                // Release the RefCell borrow BEFORE guest calls/finalizers.
-                let mut slot = SLOT.with(|slot| slot.replace(Slot::Disabled));
-                if STOPPED.load(Ordering::Acquire) {
-                    slot = stop_controller(slot);
-                } else {
-                    if matches!(slot, Slot::New) && READY.load(Ordering::Acquire) {
-                        let api = *API.lock().unwrap_or_else(|p| p.into_inner());
-                        slot = match api {
-                            Some(api) => match Controller::new(
-                                api,
-                                *CONFIG.get().expect("config set before registration"),
-                            ) {
-                                Ok(controller) => Slot::Active(controller),
-                                Err(reason) => {
-                                    log(&format!("collector unavailable: {reason}"));
-                                    Slot::Disabled
-                                }
-                            },
-                            None => {
-                                log("collector unavailable: IL2CPP binding missing");
+            let Some(_busy) = rudroid_unity_common::gamepatch_support::ReentryGuard::enter(&BUSY) else {
+                return;
+            };
+            // Release the RefCell borrow BEFORE guest calls/finalizers.
+            let mut slot = SLOT.with(|slot| slot.replace(Slot::Disabled));
+            if STOPPED.load(Ordering::Acquire) {
+                slot = stop_controller(slot);
+            } else {
+                if matches!(slot, Slot::New) && READY.load(Ordering::Acquire) {
+                    let api = *API.lock().unwrap_or_else(|p| p.into_inner());
+                    slot = match api {
+                        Some(api) => match Controller::new(
+                            api,
+                            *CONFIG.get().expect("config set before registration"),
+                        ) {
+                            Ok(controller) => Slot::Active(controller),
+                            Err(reason) => {
+                                log(&format!("collector unavailable: {reason}"));
                                 Slot::Disabled
                             }
-                        };
-                    }
-                    if let Slot::Active(controller) = &mut slot {
-                        controller.tick();
-                    }
+                        },
+                        None => {
+                            log("collector unavailable: IL2CPP binding missing");
+                            Slot::Disabled
+                        }
+                    };
                 }
-                if STOPPED.load(Ordering::Acquire) && !matches!(slot, Slot::Stopped) {
-                    slot = stop_controller(slot);
+                if let Slot::Active(controller) = &mut slot {
+                    controller.tick();
                 }
-                SLOT.with(|cell| {
-                    cell.replace(slot);
-                });
+            }
+            if STOPPED.load(Ordering::Acquire) && !matches!(slot, Slot::Stopped) {
+                slot = stop_controller(slot);
+            }
+            SLOT.with(|cell| {
+                cell.replace(slot);
             });
         }
         _ => {}

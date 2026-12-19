@@ -25,7 +25,7 @@ English: [README.md](README.md)。
 
 ## 开发
 
-[构建](dm/linux/BUILD.md) · [架构与运行策略](dm/linux/DEVELOPMENT.md) · [WSI 接入](dm/linux/WSI.md) · [贡献约定](CONTRIBUTING.zh-CN.md) · [安全说明](SECURITY.md)
+[构建](dm/linux/BUILD.md) · [架构与运行策略](dm/linux/DEVELOPMENT.md) · [WSI 接入](dm/linux/WSI.md) · [贡献约定](CONTRIBUTING.md) · [安全说明](SECURITY.md)
 
 共享 host、graphics 和翻译器源码沿用上游布局。复用的移动端服务及离线工具用于 ARM64 Linux 构建。
 

@@ -14,6 +14,19 @@ unsafe fn query(name: &CStr, library: &CStr, version: &CStr) -> usize {
     )
 }
 
+// Unity 2020.3.26f1 and its IL2CPP companion import this set on ARM64.
+// Exercise the guest resolver without executing process or terminal operations.
+#[test]
+fn unity_2020_android_imports_resolve_without_external_shims() {
+    for name in [c"socketpair", c"execl", c"kill", c"perror", c"waitpid",
+                 c"fork", c"environ", c"tcflush", c"tcgetattr", c"tcsetattr", c"remainderf"] {
+        let library = if name == c"remainderf" { c"libm.so" } else { c"libc.so" };
+        // SAFETY: all arguments are static NUL-terminated names.
+        let address = unsafe { query(name, library, c"LIBC") };
+        assert_ne!(address, 0, "{library:?}: {name:?}");
+    }
+}
+
 #[test]
 fn accepts_only_the_attested_library_version_and_allocators() {
     unsafe {

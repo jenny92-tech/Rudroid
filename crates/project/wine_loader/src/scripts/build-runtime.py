@@ -181,24 +181,9 @@ def build(inputs, output, catalog, base_url=""):
         inputs[key] = str(directory / suffix)
     shutil.copyfile(inputs["wine-wayland"], Path(inputs["wine"]) / driver["path"])
     # Read the Debian ar container directly; package maintainer scripts never run.
-    deb = Path(inputs["xkb-source"]).read_bytes()
-    if not deb.startswith(b"!<arch>\n"):
-        raise ValueError("无效 Debian 归档")
-    offset = 8
+    from cache_io import deb_data_tar
     native = Path(tempfile.mkdtemp(prefix="xkb-", dir=source_cache))
-    found = False
-    while offset + 60 <= len(deb):
-        header = deb[offset:offset + 60]
-        size = int(header[48:58].decode().strip())
-        name = header[:16].decode().strip().rstrip("/")
-        data = deb[offset + 60:offset + 60 + size]
-        if name.startswith("data.tar"):
-            extract_source(io.BytesIO(data), native)
-            found = True
-            break
-        offset += 60 + size + size % 2
-    if not found:
-        raise ValueError("Debian 归档缺少数据")
+    extract_source(io.BytesIO(deb_data_tar(Path(inputs["xkb-source"]).read_bytes())), native)
     inputs["xkbregistry"] = str(native / "usr/lib/aarch64-linux-gnu")
     inputs["xkb-license"] = str(native / "usr/share/doc/libxkbregistry0/copyright")
     result = {}

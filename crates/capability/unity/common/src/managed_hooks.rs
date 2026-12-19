@@ -4,10 +4,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use rudroid_common::host_api::HostApiV0;
-use crate::il2cpp::{Class, Field, GcHandles, GcRoot, Il2cpp, Method, NumericValue};
-use std::ffi::{c_void, CStr};
+use crate::il2cpp::{Class, Field, GcHandles, GcRoot, Il2cpp, Method, NumericValue, TYPE_STRING};
+use std::ffi::{c_void, CStr, CString};
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Mutex, OnceLock,
 };
 
@@ -18,9 +18,34 @@ pub enum PatchMode {
     ForceReturn,
     Trace,
     Bypass,
+    /// Pre-call conditional numeric/bool field write with optional unwind-safe restore.
+    TempOverride,
+    /// Post-call null-return fallback when a string parameter matches `match_string`.
+    StringFallback,
+    /// Pre-call override of a 1..=4 float AArch64 HFA parameter (Vector2/3/4, Color, Rect).
+    SetHfa,
 }
 
-/// Numeric offsets are matched against metadata before a plan exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Auto,
+    F32,
+    I32,
+    Bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallbackPhase {
+    Before,
+    After,
+}
+
+/// Synchronous callback invoked from a checked managed hook while local GC roots are active.
+/// Implementations must never retain managed object pointers past return.
+pub type ManagedCallbackFn =
+    fn(user: usize, api: Il2cpp, phase: CallbackPhase, args: &[u64; 8], result: u64);
+
+/// Field names or legacy numeric offsets are matched against IL2CPP metadata before a plan exists.
 pub struct PatchSpec<'a> {
     pub assembly: &'a CStr,
     pub namespace: &'a CStr,
@@ -29,10 +54,19 @@ pub struct PatchSpec<'a> {
     pub argc: u32,
     pub object_register: usize,
     pub field_offset: Option<usize>,
+    pub field_name: Option<&'a CStr>,
     pub source_offset: Option<usize>,
+    pub source_field_name: Option<&'a CStr>,
     pub multiplier: f64,
     pub value: f64,
-    pub integer: bool,
+    pub expected: Option<f64>,
+    pub restore_after_call: bool,
+    pub field_kind: FieldKind,
+    pub match_string: Option<&'a str>,
+    pub fallback_string: Option<&'a CStr>,
+    pub hfa_values: Option<([f32; 4], usize)>,
+    pub hfa_param: Option<usize>,
+    pub label: Option<&'a str>,
     pub mode: PatchMode,
 }
 
@@ -42,7 +76,7 @@ struct Frame {
     x: [u64; 10],
     q: [u8; 128],
     result_x: [u64; 2],
-    result_q: [u8; 32],
+    result_q: [u8; 64],
 }
 
 /// Immutable metadata plus bounded diagnostic accounting. No managed object
@@ -53,6 +87,9 @@ pub struct ManagedHookPlan {
     method: Method,
     entry: usize,
     references: [Option<Class>; 8],
+    string_registers: [bool; 8],
+    /// For each parameter index (0..=5), `Some((first_q_reg, float_count))` when it is an f32 HFA.
+    hfa_params: [Option<(usize, usize)>; 6],
     result_reference: bool,
     method_register: usize,
     object_register: usize,
@@ -71,14 +108,80 @@ enum Action {
         source: Option<Field>,
         value: NumericValue,
     },
+    TempOverride {
+        field: Field,
+        expected: Option<NumericValue>,
+        value: NumericValue,
+        restore_after_call: bool,
+    },
+    StringFallback {
+        match_string: Box<str>,
+        fallback_string: CString,
+    },
+    SetHfa {
+        first_q: usize,
+        count: usize,
+        values: [f32; 4],
+    },
     ForceReturn {
         integer: u64,
         floating: u64,
     },
-    Trace,
+    Trace {
+        calls: AtomicU64,
+        label: Box<str>,
+    },
     Bypass,
+    Callback {
+        func: ManagedCallbackFn,
+        user: usize,
+        before: bool,
+        after: bool,
+    },
     Hud(Box<crate::hud_layout::HudLayout>),
     Touch(Box<crate::touch_controls::TouchControls>),
+}
+
+/// RAII guard restoring a temporarily overridden field even if the guest method unwinds.
+struct RestoreField<'a> {
+    plan: &'a ManagedHookPlan,
+    object: *mut c_void,
+    field: Field,
+    previous: NumericValue,
+}
+
+impl Drop for RestoreField<'_> {
+    fn drop(&mut self) {
+        self.plan.write(self.object, self.field, self.previous);
+    }
+}
+
+fn encode_numeric(kind: i32, raw: f64) -> Result<NumericValue, &'static str> {
+    if !raw.is_finite() {
+        return Err("non-finite field value");
+    }
+    match kind {
+        2 => {
+            if raw != 0.0 && raw != 1.0 {
+                return Err("bool field value must be 0 or 1");
+            }
+            Ok(NumericValue::Bool(raw != 0.0))
+        }
+        8 => {
+            if raw < i32::MIN as f64 || raw > i32::MAX as f64 || raw.fract() != 0.0 {
+                return Err("i32 field value out of range");
+            }
+            Ok(NumericValue::I32(raw as i32))
+        }
+        12 => {
+            let f = raw as f32;
+            if !f.is_finite() {
+                return Err("f32 field value out of range");
+            }
+            Ok(NumericValue::F32(f))
+        }
+        _ => Err("unsupported field primitive type"),
+    }
 }
 
 fn reference(kind: i32) -> bool {
@@ -86,6 +189,48 @@ fn reference(kind: i32) -> bool {
 }
 fn scalar(kind: i32) -> bool {
     matches!(kind, 2..=13 | 0x18 | 0x19)
+}
+
+fn enum_scalar_kind(api: Il2cpp, ty: crate::il2cpp::Type) -> Option<i32> {
+    let class = api.class_from_type(ty)?;
+    let base = api.enum_base_type(class)?;
+    let kind = api.type_kind(base)?;
+    (scalar(kind) && !matches!(kind, 12 | 13)).then_some(kind)
+}
+
+/// Returns `Some(n)` (`1..=4`) when `ty` (`IL2CPP_TYPE_VALUETYPE`) is a homogeneous
+/// single-precision floating-point aggregate (e.g. Vector2, Vector3, Vector4, Color, Rect).
+fn hfa_f32_count(api: Il2cpp, ty: crate::il2cpp::Type, depth: u8) -> Option<usize> {
+    if depth >= 4 {
+        return None;
+    }
+    let class = api.class_from_type(ty)?;
+    let fields = api.fields(class)?;
+    let mut count = 0usize;
+    for field in fields {
+        if api.field_flags(field)? & 0x10 != 0 {
+            continue;
+        }
+        let fty = api.field_type(field)?;
+        if api.type_byref(fty) != Some(false) {
+            return None;
+        }
+        match api.type_kind(fty)? {
+            12 => count += 1,
+            0x11 => count += hfa_f32_count(api, fty, depth + 1)?,
+            _ => return None,
+        }
+        if count > 4 {
+            return None;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    if api.has("il2cpp_class_value_size") && api.value_layout(class) != Some((count * 4, 4)) {
+        return None;
+    }
+    Some(count)
 }
 
 impl ManagedHookPlan {
@@ -124,6 +269,64 @@ impl ManagedHookPlan {
         )?));
         Ok(plan)
     }
+    /// Attach a synchronous safe callback to a checked ordinary method (used by optional scripting/diagnostics).
+    #[allow(clippy::too_many_arguments)]
+    pub fn callback(
+        api: Il2cpp,
+        assembly: &CStr,
+        namespace: &CStr,
+        class: &CStr,
+        method: &CStr,
+        argc: u32,
+        func: ManagedCallbackFn,
+        user: usize,
+        before: bool,
+        after: bool,
+    ) -> Result<Self, &'static str> {
+        if !api.thread_attached() {
+            return Err("IL2CPP thread not attached");
+        }
+        if !before && !after {
+            return Err("callback must enable before or after phase");
+        }
+        let image = api
+            .exact_image(assembly.to_str().map_err(|_| "invalid assembly")?)
+            .ok_or("assembly unavailable")?;
+        let class = api
+            .class_from_name(image, namespace, class)
+            .ok_or("class unavailable")?;
+        let method = api
+            .unique_method(class, method, argc)
+            .ok_or("method absent or overload ambiguous")?;
+        Self::callback_method(api, class, method, func, user, before, after)
+    }
+
+    /// Attach a synchronous safe callback to an already-resolved ordinary method (e.g. an overload).
+    pub fn callback_method(
+        api: Il2cpp,
+        class: Class,
+        method: Method,
+        func: ManagedCallbackFn,
+        user: usize,
+        before: bool,
+        after: bool,
+    ) -> Result<Self, &'static str> {
+        if !api.thread_attached() {
+            return Err("IL2CPP thread not attached");
+        }
+        if !before && !after {
+            return Err("callback must enable before or after phase");
+        }
+        let mut plan = Self::signature(api, class, method)?;
+        plan.action = Action::Callback {
+            func,
+            user,
+            before,
+            after,
+        };
+        Ok(plan)
+    }
+
     pub fn patch(api: Il2cpp, spec: &PatchSpec<'_>) -> Result<Self, &'static str> {
         if !api.thread_attached() {
             return Err("IL2CPP thread not attached");
@@ -138,67 +341,169 @@ impl ManagedHookPlan {
             .unique_method(class, spec.method, spec.argc)
             .ok_or("method absent or overload ambiguous")?;
         let mut plan = Self::signature(api, class, method)?;
+        if spec.object_register >= 8 {
+            return Err("object register out of range");
+        }
         plan.object_register = spec.object_register;
         let object = plan.references.get(spec.object_register).copied().flatten();
-        let numeric =
-            |offset: Option<usize>, integer: bool, writable: bool| -> Result<Field, &'static str> {
-                let class = object.ok_or("selected argument is not a managed reference")?;
-                let field = api
-                    .field_at_offset(class, offset.ok_or("field offset absent")?)
-                    .ok_or("offset does not identify a unique metadata field")?;
-                let ty = api.field_type(field).ok_or("field type absent")?;
-                if api.type_byref(ty) != Some(false)
-                    || api.type_kind(ty) != Some(if integer { 8 } else { 12 })
-                    || api
-                        .field_flags(field)
-                        .is_none_or(|f| f & if writable { 0x70 } else { 0x10 } != 0)
-                    || !api
-                        .field_parent(field)
-                        .is_some_and(|parent| api.derives_from(class, parent))
-                {
-                    return Err("field type/staticness/mutability/declaring class mismatch");
+        let resolve_field = |name: Option<&CStr>,
+                             offset: Option<usize>,
+                             expected_kind: FieldKind,
+                             writable: bool|
+         -> Result<(Field, i32), &'static str> {
+            let class = object.ok_or("selected argument is not a managed reference")?;
+            let field = match (name, offset) {
+                (Some(field_name), Some(off)) => {
+                    let by_name = api
+                        .field(class, field_name)
+                        .ok_or("field name unavailable")?;
+                    if api.field_offset(by_name) != Some(off) {
+                        return Err("field name and offset disagree");
+                    }
+                    by_name
                 }
-                if !api.has("il2cpp_field_get_value")
-                    || (writable && !api.has("il2cpp_field_set_value"))
-                {
-                    return Err("field access exports unavailable");
-                }
-                Ok(field)
+                (Some(field_name), None) => api
+                    .field(class, field_name)
+                    .ok_or("field name unavailable")?,
+                (None, Some(off)) => api
+                    .field_at_offset(class, off)
+                    .ok_or("offset does not identify a unique metadata field")?,
+                (None, None) => return Err("field name or offset absent"),
             };
+            let ty = api.field_type(field).ok_or("field type absent")?;
+            let actual_kind = api.type_kind(ty).ok_or("field type kind absent")?;
+            let kind_ok = match expected_kind {
+                FieldKind::Auto => matches!(actual_kind, 2 | 8 | 12),
+                FieldKind::Bool => actual_kind == 2,
+                FieldKind::I32 => actual_kind == 8,
+                FieldKind::F32 => actual_kind == 12,
+            };
+            if api.type_byref(ty) != Some(false)
+                || !kind_ok
+                || api
+                    .field_flags(field)
+                    .is_none_or(|f| f & if writable { 0x70 } else { 0x10 } != 0)
+                || !api
+                    .field_parent(field)
+                    .is_some_and(|parent| api.derives_from(class, parent))
+            {
+                return Err("field type/staticness/mutability/declaring class mismatch");
+            }
+            if !api.has("il2cpp_field_get_value")
+                || (writable && !api.has("il2cpp_field_set_value"))
+            {
+                return Err("field access exports unavailable");
+            }
+            Ok((field, actual_kind))
+        };
         plan.action = match spec.mode {
             PatchMode::Scale => {
                 if !spec.multiplier.is_finite() || !(spec.multiplier as f32).is_finite() {
                     return Err("invalid scale multiplier");
                 }
+                let (field, _) = resolve_field(spec.field_name, spec.field_offset, FieldKind::F32, true)?;
                 Action::Scale {
-                    field: numeric(spec.field_offset, false, true)?,
+                    field,
                     multiplier: spec.multiplier as f32,
                 }
             }
             PatchMode::Freeze => {
-                let field = numeric(spec.field_offset, spec.integer, true)?;
-                let source = spec
-                    .source_offset
-                    .map(|offset| numeric(Some(offset), spec.integer, false))
-                    .transpose()?;
-                let value = if spec.integer {
-                    if !spec.value.is_finite()
-                        || spec.value < i32::MIN as f64
-                        || spec.value > i32::MAX as f64
-                    {
-                        return Err("i32 freeze value out of range");
-                    }
-                    NumericValue::I32(spec.value as i32)
-                } else {
-                    if !spec.value.is_finite() || !(spec.value as f32).is_finite() {
-                        return Err("f32 freeze value out of range");
-                    }
-                    NumericValue::F32(spec.value as f32)
+                let (field, kind) =
+                    resolve_field(spec.field_name, spec.field_offset, spec.field_kind, true)?;
+                let exact_kind = match kind {
+                    2 => FieldKind::Bool,
+                    8 => FieldKind::I32,
+                    12 => FieldKind::F32,
+                    _ => return Err("unsupported freeze field type"),
                 };
+                let source = if spec.source_field_name.is_some() || spec.source_offset.is_some() {
+                    Some(
+                        resolve_field(spec.source_field_name, spec.source_offset, exact_kind, false)?
+                            .0,
+                    )
+                } else {
+                    None
+                };
+                let value = encode_numeric(kind, spec.value)?;
                 Action::Freeze {
                     field,
                     source,
                     value,
+                }
+            }
+            PatchMode::TempOverride => {
+                let (field, kind) =
+                    resolve_field(spec.field_name, spec.field_offset, spec.field_kind, true)?;
+                let value = encode_numeric(kind, spec.value)?;
+                let expected = spec
+                    .expected
+                    .map(|raw| encode_numeric(kind, raw))
+                    .transpose()?;
+                Action::TempOverride {
+                    field,
+                    expected,
+                    value,
+                    restore_after_call: spec.restore_after_call,
+                }
+            }
+            PatchMode::StringFallback => {
+                let match_string = spec
+                    .match_string
+                    .filter(|s| !s.is_empty())
+                    .ok_or("string_fallback requires non-empty match_string")?;
+                let fallback_string = spec
+                    .fallback_string
+                    .filter(|s| !s.to_bytes().is_empty())
+                    .ok_or("string_fallback requires non-empty fallback_string")?;
+                if !plan.string_registers[spec.object_register] {
+                    return Err("selected argument is not a System.String parameter");
+                }
+                if !plan.result_reference {
+                    return Err("string_fallback requires a reference return type");
+                }
+                if !api.has("il2cpp_string_length")
+                    || !api.has("il2cpp_string_chars")
+                    || !api.has("il2cpp_string_new")
+                {
+                    return Err("string exports unavailable");
+                }
+                Action::StringFallback {
+                    match_string: match_string.into(),
+                    fallback_string: fallback_string.to_owned(),
+                }
+            }
+            PatchMode::SetHfa => {
+                let (values, len) = spec
+                    .hfa_values
+                    .ok_or("set_hfa requires hfa_values (1..=4 floats)")?;
+                if !(1..=4).contains(&len) || values[..len].iter().any(|v| !v.is_finite()) {
+                    return Err("set_hfa requires 1..=4 finite f32 values");
+                }
+                let (first_q, count) = match spec.hfa_param {
+                    Some(idx) => plan
+                        .hfa_params
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .ok_or("selected parameter is not an f32 HFA value type")?,
+                    None => {
+                        let mut matches = plan.hfa_params.iter().filter_map(|p| *p);
+                        let first = matches
+                            .next()
+                            .ok_or("method has no f32 HFA parameter")?;
+                        if matches.next().is_some() {
+                            return Err("method has multiple HFA parameters; specify `arg`");
+                        }
+                        first
+                    }
+                };
+                if count != len {
+                    return Err("set_hfa value count does not match HFA float lane count");
+                }
+                Action::SetHfa {
+                    first_q,
+                    count,
+                    values,
                 }
             }
             PatchMode::ForceReturn => {
@@ -208,7 +513,19 @@ impl ManagedHookPlan {
                 let (integer, floating) = encode_return(kind, spec.value)?;
                 Action::ForceReturn { integer, floating }
             }
-            PatchMode::Trace => Action::Trace,
+            PatchMode::Trace => {
+                let label = spec.label.map(str::to_owned).unwrap_or_else(|| {
+                    format!(
+                        "{}.{}",
+                        spec.class.to_string_lossy(),
+                        spec.method.to_string_lossy()
+                    )
+                });
+                Action::Trace {
+                    calls: AtomicU64::new(0),
+                    label: label.into_boxed_str(),
+                }
+            }
             PatchMode::Bypass => Action::Bypass,
         };
         Ok(plan)
@@ -224,6 +541,8 @@ impl ManagedHookPlan {
             .ok_or("unsupported method arity")?;
         let static_ = api.method_flags(method).ok_or("method flags absent")? & 0x10 != 0;
         let mut references = [None; 8];
+        let mut string_registers = [false; 8];
+        let mut hfa_params = [None; 6];
         let mut integer = if static_ {
             0
         } else {
@@ -242,15 +561,33 @@ impl ManagedHookPlan {
             if matches!(kind, 12 | 13) {
                 floating += 1;
             } else if reference(kind) {
+                if integer >= 8 {
+                    return Err("stack parameters are unsupported");
+                }
                 references[integer] = Some(
                     api.class_from_type(ty)
                         .ok_or("reference parameter class absent")?,
                 );
+                if kind == TYPE_STRING {
+                    string_registers[integer] = true;
+                }
                 integer += 1;
             } else if scalar(kind) {
                 integer += 1;
+            } else if kind == 0x11 {
+                if enum_scalar_kind(api, ty).is_some() {
+                    integer += 1;
+                } else if let Some(lanes) = hfa_f32_count(api, ty, 0) {
+                    if floating + lanes > 8 {
+                        return Err("stack HFA parameters are unsupported");
+                    }
+                    hfa_params[index as usize] = Some((floating, lanes));
+                    floating += lanes;
+                } else {
+                    return Err("non-HFA/non-enum value-type parameters are unsupported");
+                }
             } else {
-                return Err("value-type/pointer/generic parameters are unsupported");
+                return Err("pointer/generic parameters are unsupported");
             }
         }
         if integer >= 8 || floating > 8 {
@@ -260,8 +597,13 @@ impl ManagedHookPlan {
             .method_return_type(method)
             .ok_or("return metadata absent")?;
         let kind = api.type_kind(ret).ok_or("return kind absent")?;
-        if api.type_byref(ret) != Some(false) || !(kind == 1 || scalar(kind) || reference(kind)) {
-            return Err("byref/value-type/pointer/generic return is unsupported");
+        let ret_supported = kind == 1
+            || scalar(kind)
+            || reference(kind)
+            || (kind == 0x11
+                && (enum_scalar_kind(api, ret).is_some() || hfa_f32_count(api, ret, 0).is_some()));
+        if api.type_byref(ret) != Some(false) || !ret_supported {
+            return Err("byref/non-HFA value-type/pointer/generic return is unsupported");
         }
         let app = api
             .find_class(c"UnityEngine", c"Application")
@@ -275,10 +617,12 @@ impl ManagedHookPlan {
             entry,
             reports: AtomicUsize::new(0),
             references,
+            string_registers,
+            hfa_params,
             result_reference: reference(kind),
             method_register: integer,
             object_register: 0,
-            action: Action::Trace,
+            action: Action::Bypass,
         })
     }
 
@@ -369,15 +713,107 @@ impl ManagedHookPlan {
                 self.write(object(), field, NumericValue::F32(value * multiplier));
             }
         }
-        if matches!(self.action, Action::Trace) {
-            host.log_line(c"IL2PATCH", "configured method enter");
+        if let Action::SetHfa {
+            first_q,
+            count,
+            values,
+        } = self.action
+        {
+            for i in 0..count {
+                let off = (first_q + i) * 16;
+                frame.q[off..off + 4].copy_from_slice(&values[i].to_le_bytes());
+            }
+        }
+        // Keep _restore declared AFTER `inputs` so Drop restores the field while the GcRoot is still live.
+        let _restore = if let Action::TempOverride {
+            field,
+            expected,
+            value,
+            restore_after_call,
+        } = self.action
+        {
+            let obj = object();
+            if !obj.is_null() {
+                if let Some(previous) = self.numeric(obj, field) {
+                    if expected.is_none_or(|want| previous == want) {
+                        self.write(obj, field, value);
+                        restore_after_call.then_some(RestoreField {
+                            plan: self,
+                            object: obj,
+                            field,
+                            previous,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Action::Trace { ref calls, ref label } = self.action {
+            let count = calls.fetch_add(1, Ordering::Relaxed) + 1;
+            if count <= 8 || count.is_power_of_two() {
+                host.log_line(c"IL2PATCH", &format!("trace {label}: calls={count}"));
+            }
+        }
+        if let Action::Callback {
+            func,
+            user,
+            before: true,
+            ..
+        } = self.action
+        {
+            let args: [u64; 8] = frame.x[..8].try_into().expect("8 arg regs");
+            func(user, self.api, CallbackPhase::Before, &args, 0);
         }
         if matches!(self.action, Action::Bypass) {
             frame.result_x = [0; 2];
-            frame.result_q = [0; 32];
+            frame.result_q = [0; 64];
             return;
         }
         call_original(original, frame);
+        // Drop the temporary field restore guard immediately after original returns so post-call
+        // code sees the restored value (and unwind still runs Drop automatically).
+        drop(_restore);
+        // StringFallback: zero-cost fast path when original already returned non-null.
+        if frame.result_x[0] == 0 && ACTIVE.load(Ordering::Acquire) {
+            if let Action::StringFallback {
+                ref match_string,
+                ref fallback_string,
+            } = self.action
+            {
+                let arg = object();
+                // SAFETY: `arg` is a callback-local rooted System.String parameter on an attached thread.
+                if !arg.is_null() && unsafe { self.api.string_eq(arg, match_string) } {
+                    // SAFETY: attached thread, allocating a temporary managed string immediately rooted below.
+                    if let Some(fallback_obj) = unsafe { self.api.new_string(fallback_string) } {
+                        // SAFETY: newly allocated managed string is live on this stack.
+                        if let Some(fallback_root) = unsafe { self.roots.root(fallback_obj) } {
+                            let target_ptr = fallback_root.target();
+                            if !target_ptr.is_null() {
+                                let saved = frame.x[self.object_register];
+                                frame.x[self.object_register] = target_ptr as u64;
+                                call_original(original, frame);
+                                frame.x[self.object_register] = saved;
+                                if frame.result_x[0] != 0 {
+                                    self.report(host, || {
+                                        format!(
+                                            "string_fallback `{match_string}` -> `{}` resolved",
+                                            fallback_string.to_string_lossy()
+                                        )
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Root the original reference result before post-hook managed calls can trigger GC.
         let result = if self.result_reference && frame.result_x[0] != 0 {
             // SAFETY: just-returned live managed reference from the checked method ABI.
@@ -404,7 +840,18 @@ impl ManagedHookPlan {
                     frame.result_x[0] = integer;
                     frame.result_q[..8].copy_from_slice(&floating.to_le_bytes());
                 }
-                Action::Trace => host.log_line(c"IL2PATCH", "configured method exit"),
+                Action::Callback {
+                    func,
+                    user,
+                    after: true,
+                    ..
+                } => {
+                    let args: [u64; 8] = frame.x[..8].try_into().expect("8 arg regs");
+                    let res = result
+                        .as_ref()
+                        .map_or(frame.result_x[0], |r| r.target() as u64);
+                    func(user, self.api, CallbackPhase::After, &args, res);
+                }
                 Action::Hud(ref layout) => {
                     if let Some(owner) = inputs[0].as_ref() {
                         match layout.apply(owner) {
@@ -488,9 +935,15 @@ struct Slot {
     host: HostApiV0,
     original: usize,
 }
-static SLOTS: [OnceLock<Slot>; 16] = [const { OnceLock::new() }; 16];
+static SLOTS: [OnceLock<Slot>; 32] = [const { OnceLock::new() }; 32];
 static INSTALL: Mutex<()> = Mutex::new(());
 static ACTIVE: AtomicBool = AtomicBool::new(true);
+pub fn slot_capacity() -> usize {
+    SLOTS.len()
+}
+pub fn installed_count() -> usize {
+    SLOTS.iter().filter(|s| s.get().is_some()).count()
+}
 pub(crate) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
@@ -583,7 +1036,23 @@ gateways!(
     rudroid_managed_slot_12,
     rudroid_managed_slot_13,
     rudroid_managed_slot_14,
-    rudroid_managed_slot_15
+    rudroid_managed_slot_15,
+    rudroid_managed_slot_16,
+    rudroid_managed_slot_17,
+    rudroid_managed_slot_18,
+    rudroid_managed_slot_19,
+    rudroid_managed_slot_20,
+    rudroid_managed_slot_21,
+    rudroid_managed_slot_22,
+    rudroid_managed_slot_23,
+    rudroid_managed_slot_24,
+    rudroid_managed_slot_25,
+    rudroid_managed_slot_26,
+    rudroid_managed_slot_27,
+    rudroid_managed_slot_28,
+    rudroid_managed_slot_29,
+    rudroid_managed_slot_30,
+    rudroid_managed_slot_31
 );
 #[cfg(not(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu")))]
 fn slot_address(_: usize) -> Option<usize> {
