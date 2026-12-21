@@ -1,0 +1,13 @@
+{
+  "runtime_mount": "/tmp/wine-loongos",
+  "wayland_display": "wayland-1",
+  "xdg_runtime_dir": "/run/0-runtime-dir",
+  "environment": "anbernic-rk3576",
+  "extends": "families/linux-aarch64.json",
+  "portmaster_directories": [
+    "/roms/ports/PortMaster",
+    "/storage/TF2/roms/ports/PortMaster",
+    "/storage/roms/ports/PortMaster"
+  ],
+  "library_directory": "/storage/TF2/roms/windows"
+}

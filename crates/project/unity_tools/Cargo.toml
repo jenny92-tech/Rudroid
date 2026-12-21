@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "rudroid-unity-tools"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE"
+publish = false
+description = "Standalone Rust CLI for Unity APK/XAPK handling, IL2CPP metadata inspection and static rule validation (no user runtime interpreter required)"
+
+[lib]
+name = "rudroid_unity_tools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rudroid-unity-tools"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = "symbols"

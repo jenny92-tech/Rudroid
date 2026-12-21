@@ -1,0 +1,38 @@
+# Free Running 2 · TrimUI
+[device]
+displayWidth = 1280
+displayHeight = 720
+
+[gpu]
+renderWidth = 680
+renderHeight = 510
+renderScalePercent = 100
+renderScaleSharp = false
+
+[input.remap]
+a = "BUTTON_A"
+b = "BUTTON_B"
+x = "BUTTON_X"
+y = "BUTTON_Y"
+
+[unity]
+target_fps = 0
+
+# Linux Player 专用。启动器可保留这些默认值。
+[legacy]
+mouse_on_start = true
+scale_mode = "aspect"
+
+[legacy.bindings]
+BUTTON_A = "x"
+BUTTON_B = "x"
+BUTTON_X = "space"
+BUTTON_Y = "space"
+BUTTON_START = "p"
+BUTTON_SELECT = "click:350,374"
+BUTTON_L1 = "mouse_mode"
+BUTTON_R1 = "mouse1"
+DPAD_UP = "up"
+DPAD_DOWN = "down"
+DPAD_LEFT = "left"
+DPAD_RIGHT = "right"

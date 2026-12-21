@@ -1,0 +1,10 @@
+[package]
+name = "rudroid-linux-proc-memory"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[example]]
+name = "handheld-memory"
+path = "../../../project/handheld_probe/helpers/handheld-memory.rs"

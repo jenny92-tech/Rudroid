@@ -1,0 +1,20 @@
+[package]
+name = "rudroid-unity-plugin-lua"
+version = "0.0.0"
+edition = "2021"
+license-file.workspace = true
+publish = false
+description = "Optional sandboxed Lua 5.4 plugin runtime for rapid Unity adaptation and L1 native rule compilation"
+
+[lib]
+name = "plugin_lua"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rudroid-common = { path = "../../../common" }
+rudroid-unity-common = { path = "../common" }
+libc = "0.2"
+
+[build-dependencies]
+rudroid-native-build = { path = "../../../native-build" }
